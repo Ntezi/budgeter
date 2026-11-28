@@ -119,7 +119,7 @@ test('AC-2 the sheet still closes from anywhere (Escape, Back, focus returns to 
   await page.goto('/budgets');
   await page.getByText('Year', { exact: true }).first().click();
   await expect(page.getByTestId('year-plan-view')).toBeVisible();
-  await expectSheetClosesFromAnywhere(page, 'year-item-sheet', page.getByText('Add dated item', { exact: true }).first());
+  await expectSheetClosesFromAnywhere(page, 'year-item-sheet', page.getByRole('button', { name: 'Add dated item' }).first());
   guard.assertOnlyLoopback();
 });
 
@@ -173,9 +173,10 @@ test('AC-4 pick a fixture annual cost, Budget in differs from due, activation ad
   await page.getByRole('button', { name: `Start ${monthTitle(BUDGET_IN)}` }).click();
   await expect(page).toHaveURL(new RegExp(`/budgets/${BUDGET_IN}`));
   await expect.poll(async () => (await lineIds(BUDGET_IN)).filter((id) => id.startsWith('year_')).length).toBe(1);
+  // Repeats still seeds its lines right after the month is created.
+  await expect.poll(async () => (await lineIds(BUDGET_IN)).some((id) => id.startsWith('recbudget_plan_'))).toBe(true);
   const ids = await lineIds(BUDGET_IN);
   expect(ids).toContain(`year_${item.id}`);
-  expect(ids.some((id) => id.startsWith('recbudget_plan_'))).toBe(true); // Repeats still seeds
   expect(ids.some((id) => id.startsWith('year_') && id !== `year_${item.id}`)).toBe(false); // freeform not activated
   const line = (await listIds('periods', BUDGET_IN, 'planItems')).find((r) => r.id === `year_${item.id}`)!;
   expect(num(line, 'amount')).toBe(120);

@@ -282,10 +282,7 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
               value={title}
               onChangeText={onTitleChange}
               onFocus={() => setTitleFocused(true)}
-              onBlur={() => {
-                // A tap on a suggestion blurs the field first; let its press land before the list closes.
-                setTimeout(() => setTitleFocused(false), 200);
-              }}
+              onBlur={() => setTitleFocused(false)}
               onKeyPress={onTitleKey}
               placeholder="e.g. Residence card renewal"
               accessibilityLabel="Title"
@@ -316,10 +313,10 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
                       key={row.id}
                       nativeID={optionId(row.id!)}
                       testID={`year-item-suggestion-${row.id}`}
-                      onPressIn={() => pickAnnualCost(row)}
+                      onPress={() => pickAnnualCost(row)}
                       accessibilityLabel={`${row.name}, ${fmtMoney(Number(row.amount || 0))}, ${groupLabel}`}
                       className={`min-h-11 justify-center px-4 py-2 lg:min-h-9 ${i > 0 ? 'border-t border-border dark:border-zinc-800' : ''} ${i === activeIdx ? 'bg-secondary dark:bg-zinc-800' : ''}`}
-                      {...({ role: 'option', 'aria-selected': i === activeIdx } as object)}
+                      {...({ role: 'option', 'aria-selected': i === activeIdx, onMouseDown: (e: { preventDefault?: () => void }) => e.preventDefault?.() } as object)}
                     >
                       <Text className="text-sm text-foreground dark:text-zinc-50" numberOfLines={1}>{row.name}</Text>
                       <Text className="text-xs text-muted-foreground dark:text-zinc-400" numberOfLines={1}>{detail}</Text>
