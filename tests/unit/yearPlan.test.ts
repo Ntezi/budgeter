@@ -89,3 +89,57 @@ test('AC-1 upcoming window and month grouping', () => {
   assert.equal(Object.keys(by).length, 12);
   assert.deepEqual(by['2027-05'].map((i) => i.id), ['yr-b', 'done']);
 });
+
+// BUDG-45
+import { ACTIVATION_CAP, activationCandidates, offersForDraft as offersBudg45, suggestAnnualCosts, validateYearItem as validateBudg45, type YearItem as YearItemBudg45 } from '../../lib/rules/yearPlan';
+
+const linkedItem = (over: Partial<YearItemBudg45> = {}): YearItemBudg45 => ({ id: 'y1', title: 'Passport', dueDate: '2033-05-14', budgetInPeriodId: '2033-03', estimateMinor: 12000, annualCostId: 'exp-passport', ...over });
+
+test('BUDG-45 validation: annualCostId must be a safe id; PAUSED is a status', () => {
+  const base = { title: 'x', dueDate: '2033-05-14' };
+  assert.deepEqual(validateBudg45({ ...base, annualCostId: 'exp-passport', status: 'PAUSED' }), []);
+  assert.ok(validateBudg45({ ...base, annualCostId: 'a/b' }).includes('Invalid reference.'));
+  assert.deepEqual(validateBudg45(base), [], 'old docs without the field stay valid');
+});
+
+test('BUDG-45 activationCandidates: linked, ACTIVE, estimate, budgeted in the month; capped', () => {
+  const pid = '2033-03';
+  const items = [
+    linkedItem({ id: 'ok' }),
+    linkedItem({ id: 'paused', status: 'PAUSED' }),
+    linkedItem({ id: 'done', status: 'DONE' }),
+    linkedItem({ id: 'noest', estimateMinor: undefined }),
+    linkedItem({ id: 'unlinked', annualCostId: undefined }),
+    linkedItem({ id: 'other', budgetInPeriodId: '2033-04' }),
+    linkedItem({ id: 'due', budgetInPeriodId: undefined, dueDate: '2033-03-20' }),
+    linkedItem({ id: 'bad id', }),
+  ];
+  assert.deepEqual(activationCandidates(pid, items).map((i) => i.id), ['ok', 'due']);
+  const many = Array.from({ length: ACTIVATION_CAP + 5 }, (_, i) => linkedItem({ id: `m${i}` }));
+  assert.equal(activationCandidates(pid, many).length, ACTIVATION_CAP);
+});
+
+test('BUDG-45 offersForDraft hides a linked item whose exp_ line is already in the month; unlinked unchanged', () => {
+  const draft = { status: 'DRAFT' };
+  const items = [linkedItem({ id: 'l' }), linkedItem({ id: 'u', annualCostId: undefined })];
+  assert.deepEqual(offersBudg45('2033-03', draft, items, [], []).map((i) => i.id), ['l', 'u']);
+  assert.deepEqual(offersBudg45('2033-03', draft, items, [{ id: 'exp_exp-passport' }], []).map((i) => i.id), ['u']);
+  assert.deepEqual(offersBudg45('2033-03', draft, [linkedItem({ id: 'p', status: 'PAUSED' })], [], []), []);
+});
+
+test('BUDG-45 suggestAnnualCosts: case and accents, prefix first, paused last, duplicates kept, cap 5', () => {
+  const rows = [
+    { id: 'a', name: 'Car insurance', amount: 360, active: true },
+    { id: 'b', name: 'Car insurance', amount: 410, active: true },
+    { id: 'p', name: 'Passport renewal', amount: 120, active: true },
+    { id: 'l', name: 'Driving licence', amount: 80, active: false },
+    { id: 'e', name: 'Éco tax', amount: 5, active: true, tags: ['car'] },
+    { id: 'x', name: 'Scarcity fund', amount: 1, active: false },
+  ];
+  assert.deepEqual(suggestAnnualCosts(rows, 'PASS').map((r) => r.id), ['p']);
+  assert.deepEqual(suggestAnnualCosts(rows, 'car').map((r) => r.id), ['a', 'b', 'e', 'x'], 'prefix, then tag match, then paused');
+  assert.deepEqual(suggestAnnualCosts(rows, 'eco').map((r) => r.id), ['e'], 'accent folded');
+  assert.deepEqual(suggestAnnualCosts(rows, 'c').map((r) => r.id), [], 'under 2 characters shows nothing');
+  assert.deepEqual(suggestAnnualCosts(rows, 'zzz'), []);
+  assert.equal(suggestAnnualCosts(Array.from({ length: 9 }, (_, i) => ({ id: `r${i}`, name: `Cost ${i}` })), 'cost').length, 5);
+});

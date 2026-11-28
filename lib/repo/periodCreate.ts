@@ -2,7 +2,9 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
 import { monthTitle } from '../rules/months';
 import { scopedPeriodDocId, withWorkspaceWrite } from './scope';
-import { createPeriodDocIfAbsent, type PeriodCreateOptions, type PeriodCreateResult } from './periodCreateCore';
+import type { PeriodCreateOptions, PeriodCreateResult } from './periodCreateCore';
+import { createPeriodWithAnnualCosts } from './yearPlanCore';
+import { APP_CURRENCY } from './planLines';
 
 export type { PeriodCreateResult };
 
@@ -13,10 +15,14 @@ export async function createPeriodIfAbsent(
   options?: Omit<PeriodCreateOptions, 'workspaceId'>
 ): Promise<PeriodCreateResult> {
   const { workspaceId } = withWorkspaceWrite({} as Record<string, never>);
-  return createPeriodDocIfAbsent(db, userId, scopedPeriodDocId(periodId), periodId, options?.title || monthTitle(periodId), {
-    ...options,
-    ...(workspaceId ? { workspaceId } : {}),
-  });
+  // BUDG-45: the month's linked annual costs land in the same transaction that creates it.
+  const { created, status } = await createPeriodWithAnnualCosts(
+    { firestore: db, userId, appCurrency: APP_CURRENCY, workspaceId, periodDocIdFor: scopedPeriodDocId },
+    periodId,
+    options?.title || monthTitle(periodId),
+    { ...options, ...(workspaceId ? { workspaceId } : {}) }
+  );
+  return { created, status };
 }
 
 export type PeriodState = { exists: boolean; status: 'DRAFT' | 'DECIDED' | null };

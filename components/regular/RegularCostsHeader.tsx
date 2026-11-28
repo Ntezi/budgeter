@@ -8,11 +8,11 @@ import type { RegularKind } from './types';
 export const KIND_SENTENCE: Record<RegularKind, string> = {
   // Fact (lib/repo/recurring.ts seedBudgetForNewPeriod): "Add from templates" in Plan reads Repeats only;
   // Categories feed the plan's "Add cost" picker and the year plan's category link.
-  categories: 'Things you spend on, ready to add to a month. Each can remember which account pays.',
+  categories: 'Costs that come once a year, ready to add to a month. Each can remember which account pays.',
   repeats: 'Income and costs that come back every month. Used when you start a month from your regular costs.',
 };
 
-/** "Regular costs" with Categories | Repeats; the routes stay /expenses and /recurring. */
+/** "Regular costs" with Annual costs | Repeats; the routes stay /expenses and /recurring. */
 export function RegularCostsHeader({ kind, right }: { kind: RegularKind; right?: ReactNode }) {
   const router = useRouter();
   return (
@@ -29,7 +29,7 @@ export function RegularCostsHeader({ kind, right }: { kind: RegularKind; right?:
               if (v !== kind) router.replace(v === 'repeats' ? '/recurring' : '/expenses');
             }}
             options={[
-              { label: 'Categories', value: 'categories' },
+              { label: 'Annual costs', value: 'categories' },
               { label: 'Repeats', value: 'repeats' },
             ]}
           />

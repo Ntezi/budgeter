@@ -85,7 +85,7 @@ export function RegularCostsView(p: Props) {
   ) : !p.items.length ? (
     <EmptyState
       testID="regular-empty"
-      message={p.kind === 'repeats' ? 'Add what comes back every month, like salary or rent.' : 'Add the things you spend on, like rent or groceries.'}
+      message={p.kind === 'repeats' ? 'Add what comes back every month, like salary or rent.' : 'Add yearly costs, like a passport renewal or car insurance.'}
       actionLabel={`Add ${noun}`}
       onAction={() => openNew()}
     />
@@ -122,7 +122,7 @@ export function RegularCostsView(p: Props) {
       {!visible.length ? (
         <EmptyState
           testID="regular-empty-filter"
-          message={chip !== 'ALL' ? `No ${GROUP_LABEL[chip]} ${noun === 'category' ? 'categories' : 'repeats'}.` : `Nothing matches “${search.trim()}”.`}
+          message={chip !== 'ALL' ? `No ${GROUP_LABEL[chip]} ${noun === 'repeat' ? 'repeats' : 'annual costs'}.` : `Nothing matches “${search.trim()}”.`}
           actionLabel="Clear filter"
           onAction={() => {
             setChip('ALL');
@@ -185,7 +185,7 @@ export function RegularCostsView(p: Props) {
               <RegularItemPanel key={sel!.key} {...formProps} />
             ) : (
               <View className="rounded-xl border border-dashed border-border p-3 md:p-4 dark:border-zinc-800">
-                <Text className="text-xs text-muted-foreground dark:text-zinc-400">{`Pick a ${noun} to change it, or add a new one.`}</Text>
+                <Text className="text-xs text-muted-foreground dark:text-zinc-400">{`Pick ${noun === 'repeat' ? 'a repeat' : 'an annual cost'} to change it, or add a new one.`}</Text>
               </View>
             )}
           </ScrollView>

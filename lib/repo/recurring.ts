@@ -281,7 +281,8 @@ export async function inspectBudgetSeedState(uid: string, pid: string): Promise<
         if (d.id.startsWith(RECURRING_BUDGET_INCOME_PREFIX)) recurringIncomeRows++;
     });
     return {
-        existingPlanRows: planSnap.size,
+        // BUDG-45: year lines (year_*) from annual-cost activation are not "lines you added" for this prompt.
+        existingPlanRows: planSnap.docs.filter((d) => !d.id.startsWith('year_')).length,
         existingIncomeRows: incomeSnap.size,
         recurringPlanRows,
         recurringIncomeRows,

@@ -100,6 +100,7 @@ export function YearPlanView({ uid, periods }: Props) {
         </Pressable>
         <View className="flex-row flex-wrap items-center gap-2">
           <AppBadge label={where.label} variant={where.variant} />
+          {item.annualCostId ? <AppBadge label="Linked" variant="secondary" /> : null}
           {canAdd ? (
             <AppButton label={`Open ${monthTitle(where.pid)}`} variant="ghost" size="touch" onPress={() => router.push(`/budgets/${where.pid}`)} />
           ) : null}
@@ -203,6 +204,7 @@ export function YearPlanView({ uid, periods }: Props) {
 
       <YearItemForm
         uid={uid}
+        periods={periods}
         open={form.open}
         onClose={() => form.hide()}
         item={editing ? items.find((i) => i.id === editing.id) ?? editing : null}

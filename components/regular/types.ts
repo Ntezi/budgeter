@@ -26,7 +26,7 @@ export function groupsFor(kind: RegularKind): RegularGroup[] {
 }
 
 export function nounFor(kind: RegularKind) {
-  return kind === 'repeats' ? 'repeat' : 'category';
+  return kind === 'repeats' ? 'repeat' : 'annual cost';
 }
 
 export function draftFromItem(item: RegularItem): RegularDraft {

@@ -1,7 +1,7 @@
 // BUDG-8 S13: Regular costs view model. Quick add only pre-fills; drafts write the same fields as before.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { draftFromItem, draftValues, emptyDraft, matchesSearch, parseQuickAdd } from '../../components/regular/types';
+import { nounFor, draftFromItem, draftValues, emptyDraft, matchesSearch, parseQuickAdd } from '../../components/regular/types';
 
 test('quick add splits a trailing amount from the name', () => {
   assert.deepEqual(parseQuickAdd('Internet 30'), { name: 'Internet', amount: '30' });
@@ -31,4 +31,9 @@ test('search matches name or tag, case-insensitive', () => {
   assert.equal(matchesSearch(item, 'util'), true);
   assert.equal(matchesSearch(item, 'rent'), false);
   assert.equal(matchesSearch(item, '  '), true);
+});
+
+test('BUDG-45 AC-1: the costs tab reads annual cost; repeats keep their words', () => {
+  assert.equal(nounFor('categories'), 'annual cost');
+  assert.equal(nounFor('repeats'), 'repeat');
 });

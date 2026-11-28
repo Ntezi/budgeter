@@ -13,13 +13,17 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocs,
   runTransaction,
   serverTimestamp,
   type Firestore,
 } from 'firebase/firestore';
 import { fromMinor, isMinor } from '../money';
-import { isSafeId } from '../rules/defaultAccount';
+import { planGroupToTag } from '../groups';
+import { accountIneligibility, isSafeId, linkedLineIdForExpense } from '../rules/defaultAccount';
+import { blankPeriodDoc, createPeriodDocIfAbsent, type PeriodCreateOptions, type PeriodCreateResult } from './periodCreateCore';
 import {
+  activationCandidates,
   budgetInOf,
   editPreview,
   hasEstimate,
@@ -83,6 +87,7 @@ function itemFields(input: YearItemInput, forUpdate: boolean) {
     estimateMinor: opt(input.estimateMinor),
     group: opt(input.group),
     sourceExpenseItemId: opt(input.sourceExpenseItemId),
+    annualCostId: opt(input.annualCostId),
     fundingAccountId: opt(input.fundingAccountId),
     status: input.status ?? 'ACTIVE',
     note: opt(input.note?.trim()),
@@ -231,6 +236,11 @@ export async function includeYearItem(c: YearCtx, periodId: string, input: Inclu
     const itemSnap = await tx.get(itemRef(c, input.itemId));
     if (!itemSnap.exists()) throw new YearPlanError('NO_ITEM', 'Year item not found.');
     const item = itemSnap.data() as YearItem;
+    // BUDG-45: a linked item whose annual cost line is already in the month is not added twice.
+    if (isSafeId(item.annualCostId)) {
+      const pre = await tx.get(lineRef(m, linkedLineIdForExpense(item.annualCostId)));
+      if (pre.exists()) return { created: false, lineId };
+    }
     if (statusOf(item) !== 'ACTIVE' || !hasEstimate(item) || budgetInOf(item) !== periodId) {
       throw new YearPlanError('NOT_OFFERED', 'This item is not planned for this month.');
     }
@@ -310,5 +320,89 @@ export async function saveYearOutline(c: YearCtx, year: number, notes: string) {
   const text = String(notes ?? '').slice(0, 2000);
   await runTransaction(c.firestore, async (tx) => {
     tx.set(doc(c.firestore, 'users', c.userId, 'yearOutline', String(year)), { notes: text, ...ws(c), updatedAt: serverTimestamp() }, { merge: true });
+  });
+}
+
+/**
+ * Month activation with annual costs (BUDG-45). Creates the DRAFT month once and, in the same
+ * transaction, one year_{itemId} line for each ACTIVE year item linked to an annual cost
+ * (annualCostId) whose Budget-in month is this one. A month that already exists (DRAFT or
+ * DECIDED) is returned untouched: nothing is written, so retry, double tap and concurrent
+ * starts give one line (the period is the guard). Pre-added (year_ or exp_ line), decided and
+ * paused items are skipped. Never writes a transaction, never touches another month.
+ */
+export async function createPeriodWithAnnualCosts(
+  c: YearCtx,
+  periodId: string,
+  title: string,
+  options?: PeriodCreateOptions
+): Promise<PeriodCreateResult & { added: number }> {
+  if (!c.userId) throw new Error('createPeriodIfAbsent: missing workspace');
+  if (!/^[A-Za-z0-9_-]+$/.test(periodId)) throw new Error(`createPeriodIfAbsent: invalid period id "${periodId}"`);
+  const m = monthCtx(c, periodId);
+  const plain = async () => ({ ...(await createPeriodDocIfAbsent(c.firestore, c.userId, m.periodDocId, periodId, title, options)), added: 0 });
+  let candidates: (YearItem & { id: string })[] = [];
+  try {
+    const snap = await getDocs(itemsCol(c));
+    const rows = snap.docs
+      .map((d) => ({ ...(d.data() as YearItem), id: d.id }))
+      .filter((row) => (c.workspaceId ? String((row as { workspaceId?: string }).workspaceId || '') === c.workspaceId : true));
+    candidates = activationCandidates(periodId, rows) as (YearItem & { id: string })[];
+  } catch {
+    // Items unreadable: the month is still created; items stay offered through the explicit Add.
+    return plain();
+  }
+  if (!candidates.length) return plain();
+  const periodRef = doc(c.firestore, 'users', c.userId, 'periods', m.periodDocId);
+  return runTransaction(c.firestore, async (tx) => {
+    const period = await tx.get(periodRef);
+    if (period.exists()) return { created: false, status: period.data()?.status === 'DECIDED' ? 'DECIDED' : 'DRAFT', added: 0 } as PeriodCreateResult & { added: number };
+    const reads = [];
+    for (const cand of candidates) {
+      const itemSnap = await tx.get(itemRef(c, cand.id));
+      const yearLine = await tx.get(lineRef(m, yearLineId(cand.id)));
+      const expLine = await tx.get(lineRef(m, linkedLineIdForExpense(cand.annualCostId!)));
+      const decision = await tx.get(decisionRef(m, cand.id));
+      const fundingId = isSafeId(itemSnap.data()?.fundingAccountId) ? String(itemSnap.data()?.fundingAccountId) : '';
+      const account = fundingId ? await tx.get(doc(c.firestore, 'users', c.userId, 'accounts', fundingId)) : null;
+      reads.push({ itemSnap, yearLine, expLine, decision, fundingId, account });
+    }
+    tx.set(periodRef, { ...blankPeriodDoc(periodId, title, options), createdAt: serverTimestamp() });
+    let added = 0;
+    for (const r of reads) {
+      if (!r.itemSnap.exists() || r.yearLine.exists() || r.expLine.exists() || r.decision.exists()) continue;
+      const item = r.itemSnap.data() as YearItem;
+      if (statusOf(item) !== 'ACTIVE' || !hasEstimate(item) || budgetInOf(item) !== periodId || !isSafeId(item.annualCostId)) continue;
+      if ((c.workspaceId ? String((item as { workspaceId?: string }).workspaceId || '') !== c.workspaceId : false)) continue;
+      const itemId = r.itemSnap.id;
+      const lineId = yearLineId(itemId);
+      const usable =
+        r.fundingId && r.account?.exists() && !accountIneligibility(r.fundingId, [{ id: r.fundingId, ...(r.account.data() as object) }], c.appCurrency)
+          ? r.fundingId
+          : '';
+      const amount = fromMinor(item.estimateMinor!);
+      const name = String(item.title).trim().slice(0, 80) || item.title;
+      const group = item.group || 'NEED';
+      tx.set(lineRef(m, lineId), {
+        name,
+        amount,
+        group,
+        tags: [],
+        sourceType: 'YEAR_ITEM',
+        sourceId: itemId,
+        sourceRevision: Number(item.revision ?? 0),
+        annualCostId: item.annualCostId,
+        ...(usable ? { plannedAccountId: usable, accountChoice: 'DEFAULT' } : {}),
+        ...(r.fundingId ? { suggestedAccountId: r.fundingId } : {}),
+        periodId,
+        ...ws(c),
+        createdAt: serverTimestamp(),
+      });
+      if (usable) await writeLineAllocation(tx, m, lineId, { name, amount, tag: planGroupToTag(group as Parameters<typeof planGroupToTag>[0]) }, usable);
+      tx.set(decisionRef(m, itemId), { decision: 'INCLUDED', by: 'ACTIVATION', at: serverTimestamp(), periodId, ...ws(c) });
+      tx.update(itemRef(c, itemId), { linkedPeriodIds: arrayUnion(periodId), updatedAt: serverTimestamp() });
+      added += 1;
+    }
+    return { created: true, status: 'DRAFT', added } as PeriodCreateResult & { added: number };
   });
 }

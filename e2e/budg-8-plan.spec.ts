@@ -245,7 +245,7 @@ test('S13 Regular costs: Categories and Repeats at 5 widths, item sheet, keyboar
   await snap(page, 'S13-empty-filter-w390-light');
   await page.getByRole('button', { name: 'Clear filter' }).click();
   await expect(page.getByTestId('regular-row-rec-internet')).toBeVisible();
-  await page.getByRole('button', { name: 'Categories', exact: true }).click();
+  await page.getByRole('button', { name: 'Annual costs', exact: true }).click();
   await expect(page).toHaveURL(/\/expenses/);
   guard.assertOnlyLoopback();
 });

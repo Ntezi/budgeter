@@ -1,8 +1,8 @@
 // BUDG-2: add/edit a dated year item. Existing controls only (AppInput, DropdownField,
 // AppButton, AppModal). Editing an item that months already include shows a preview of the
 // affected lines before anything is applied (AC-6).
-import React, { useEffect, useMemo, useState } from 'react';
-import { Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, Text, View, type TextInput } from 'react-native';
 import { AppButton } from '@/components/ui/AppButton';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppModal } from '@/components/ui/AppModal';
@@ -11,12 +11,13 @@ import type { Account } from '@/lib/repo/accounts';
 import type { ExpenseItem } from '@/lib/repo/expenses';
 import { APP_CURRENCY } from '@/lib/repo/planLines';
 import { addYearItem, previewYearEdit, removeYearItemFromMonth, saveYearEdit, type YearItemRow } from '@/lib/repo/yearPlan';
-import { minorToInput, parseMinorInput } from '@/lib/money';
+import { minorToInput, parseMinorInput, toMinor } from '@/lib/money';
+import { GROUP_LABEL, type RegularGroup } from '@/components/regular/types';
 import { fmtMoney } from '@/lib/format';
 import { PLAN_GROUP_OPTIONS } from '@/lib/groups';
 import { monthTitle } from '@/lib/rules/months';
 import { suggestionForSource } from '@/lib/rules/defaultAccount';
-import { budgetInChoices, validateYearItem, type PreviewRow, type YearGroup, type YearItemInput, type YearItemStatus } from '@/lib/rules/yearPlan';
+import { budgetInChoices, budgetInOf, suggestAnnualCosts, validateYearItem, type PreviewRow, type YearGroup, type YearItemInput, type YearItemStatus } from '@/lib/rules/yearPlan';
 
 type Props = {
   uid: string;
@@ -26,15 +27,18 @@ type Props = {
   defaultDueDate: string;
   accounts: Account[];
   expenses: ExpenseItem[];
+  /** Months that exist ('DECIDED' = closed); lets a linked item avoid a closed Budget-in month. */
+  periods?: { id: string; status?: string }[];
 };
 
 const STATUS_OPTIONS = [
   { label: 'Active', value: 'ACTIVE' },
   { label: 'Done', value: 'DONE' },
   { label: 'Cancelled', value: 'CANCELLED' },
+  { label: 'Paused', value: 'PAUSED' },
 ];
 
-export function YearItemForm({ uid, open, onClose, item, defaultDueDate, accounts, expenses }: Props) {
+export function YearItemForm({ uid, open, onClose, item, defaultDueDate, accounts, expenses, periods = [] }: Props) {
   const [title, setTitle] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [budgetIn, setBudgetIn] = useState('');
@@ -46,6 +50,12 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<PreviewRow[] | null>(null);
+  const [annualCostId, setAnnualCostId] = useState('');
+  const [titleFocused, setTitleFocused] = useState(false);
+  const [listClosed, setListClosed] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(-1);
+  const [groupTouched, setGroupTouched] = useState(false);
+  const titleRef = useRef<TextInput>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -55,6 +65,10 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
     setEstimate(minorToInput(item?.estimateMinor));
     setGroup(item?.group ?? 'NEED');
     setCategoryId(item?.sourceExpenseItemId ?? '');
+    setAnnualCostId(item?.annualCostId ?? '');
+    setListClosed(false);
+    setActiveIdx(-1);
+    setGroupTouched(false);
     setAccountId(item?.fundingAccountId ?? '');
     setStatus(item?.status ?? 'ACTIVE');
     setError('');
@@ -72,6 +86,69 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
     { label: 'No account', value: '' },
     ...accounts.filter((a) => a.id && !a.archived).map((a) => ({ label: a.name, value: a.id! })),
   ];
+
+  const linkedCost = annualCostId ? expenses.find((row) => row.id === annualCostId) ?? null : null;
+  const matches = useMemo(
+    () => (titleFocused && !listClosed && !(linkedCost && linkedCost.name === title.trim()) ? suggestAnnualCosts(expenses, title) : []),
+    [expenses, title, titleFocused, listClosed, linkedCost]
+  );
+  const listId = 'year-item-suggestions-list';
+  const optionId = (id: string) => `year-item-suggestion-opt-${id}`;
+  const budgetInPid = budgetIn && budgetInChoices(dueDate.trim()).includes(budgetIn) ? budgetIn : dueDate.trim().slice(0, 7);
+  const budgetInRow = periods.find((row) => row.id === budgetInPid);
+  const budgetInStatus = budgetInRow ? budgetInRow.status ?? 'DRAFT' : undefined;
+
+  function onTitleChange(next: string) {
+    setTitle(next);
+    setTitleFocused(true);
+    setListClosed(false);
+    setActiveIdx(-1);
+  }
+
+  function pickAnnualCost(row: ExpenseItem) {
+    if (!row.id) return;
+    setTitle(row.name.slice(0, 80));
+    setAnnualCostId(row.id);
+    setCategoryId(row.id); // keeps the BUDG-3 account suggestion working
+    if (!estimate.trim() && Number(row.amount) > 0) setEstimate(minorToInput(toMinor(Number(row.amount))));
+    if (!groupTouched && row.group) setGroup(String(row.group));
+    const s = suggestionForSource(row, accounts, APP_CURRENCY);
+    if (!accountId && s.accountId) setAccountId(s.accountId);
+    setListClosed(true);
+    setActiveIdx(-1);
+    setTimeout(() => titleRef.current?.focus(), 0);
+  }
+
+  function unlink() {
+    setAnnualCostId('');
+    setCategoryId('');
+  }
+
+  function onTitleKey(e: any) {
+    const key = e?.nativeEvent?.key;
+    const open = matches.length > 0;
+    const stop = () => {
+      e.preventDefault?.();
+      e.stopPropagation?.();
+    };
+    if (key === 'ArrowDown' && open) {
+      stop();
+      setActiveIdx((i) => Math.min(i + 1, matches.length - 1));
+    } else if (key === 'ArrowUp' && open) {
+      stop();
+      setActiveIdx((i) => Math.max(i - 1, -1));
+    } else if (key === 'Enter' && open && activeIdx >= 0 && matches[activeIdx]) {
+      stop();
+      pickAnnualCost(matches[activeIdx]);
+    } else if (key === 'Escape' && open) {
+      stop();
+      setListClosed(true);
+      setActiveIdx(-1);
+    } else if (key === 'Tab' && open) {
+      setListClosed(true);
+      setActiveIdx(-1);
+    }
+  }
 
   function onCategory(next: string) {
     setCategoryId(next);
@@ -95,11 +172,15 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
       estimateMinor: parsed.minor ?? undefined,
       group: group as YearGroup,
       sourceExpenseItemId: categoryId || undefined,
+      annualCostId: annualCostId || undefined,
       fundingAccountId: accountId || undefined,
       status: status as YearItemStatus,
       note: item?.note,
     };
     const errors = validateYearItem(input);
+    if (!errors.length && input.annualCostId && budgetInStatus === 'DECIDED') {
+      errors.push(`${monthTitle(budgetInOf(input))} is closed. Choose another month.`);
+    }
     if (errors.length) {
       setError(errors.join(' '));
       return null;
@@ -195,9 +276,70 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
         <View className="gap-3">
           <View className="gap-1">
             <Text className="text-sm font-medium text-foreground dark:text-zinc-50">Title</Text>
-            <AppInput className="" value={title} onChangeText={setTitle} placeholder="e.g. Residence card renewal" accessibilityLabel="Title" maxLength={80} />
-          </View>
-          <View className="z-20 flex-col gap-3 md:flex-row">
+            <AppInput
+              ref={titleRef}
+              className=""
+              value={title}
+              onChangeText={onTitleChange}
+              onFocus={() => setTitleFocused(true)}
+              onBlur={() => {
+                // A tap on a suggestion blurs the field first; let its press land before the list closes.
+                setTimeout(() => setTitleFocused(false), 200);
+              }}
+              onKeyPress={onTitleKey}
+              placeholder="e.g. Residence card renewal"
+              accessibilityLabel="Title"
+              maxLength={80}
+              testID="year-item-title"
+              {...({
+                role: 'combobox',
+                'aria-expanded': matches.length > 0,
+                'aria-controls': listId,
+                'aria-autocomplete': 'list',
+                'aria-activedescendant': activeIdx >= 0 && matches[activeIdx]?.id ? optionId(matches[activeIdx].id!) : undefined,
+              } as object)}
+            />
+            {matches.length ? (
+              <View
+                nativeID={listId}
+                testID="year-item-suggestions"
+                accessibilityLabel="Matching annual costs"
+                className="overflow-hidden rounded-xl border border-border bg-card dark:border-zinc-800 dark:bg-zinc-900"
+                {...({ role: 'listbox' } as object)}
+              >
+                {matches.map((row, i) => {
+                  const accountName = accounts.find((a) => a.id === row.defaultAccountId && !a.archived)?.name;
+                  const groupLabel = GROUP_LABEL[row.group as RegularGroup] ?? row.group;
+                  const detail = [fmtMoney(Number(row.amount || 0)), groupLabel, accountName, row.active === false ? 'Paused' : ''].filter(Boolean).join(' · ');
+                  return (
+                    <Pressable
+                      key={row.id}
+                      nativeID={optionId(row.id!)}
+                      testID={`year-item-suggestion-${row.id}`}
+                      onPressIn={() => pickAnnualCost(row)}
+                      accessibilityLabel={`${row.name}, ${fmtMoney(Number(row.amount || 0))}, ${groupLabel}`}
+                      className={`min-h-11 justify-center px-4 py-2 lg:min-h-9 ${i > 0 ? 'border-t border-border dark:border-zinc-800' : ''} ${i === activeIdx ? 'bg-secondary dark:bg-zinc-800' : ''}`}
+                      {...({ role: 'option', 'aria-selected': i === activeIdx } as object)}
+                    >
+                      <Text className="text-sm text-foreground dark:text-zinc-50" numberOfLines={1}>{row.name}</Text>
+                      <Text className="text-xs text-muted-foreground dark:text-zinc-400" numberOfLines={1}>{detail}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+            <Text role="status" aria-live="polite" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0 }}>
+              {matches.length ? `${matches.length} annual ${matches.length === 1 ? 'cost matches' : 'costs match'}` : ''}
+            </Text>
+            {annualCostId ? (
+              <View className="flex-row flex-wrap items-center gap-2" testID="year-item-linked">
+                <Text className="text-xs text-muted-foreground dark:text-zinc-400">
+                  {linkedCost ? `Linked to annual cost: ${linkedCost.name}` : 'Linked annual cost not found'}
+                </Text>
+                <AppButton label="Unlink" variant="ghost" size="touch" onPress={unlink} testID="year-item-unlink" />
+              </View>
+            ) : null}
+          </View>          <View className="z-20 flex-col gap-3 md:flex-row">
             <View className="gap-1 md:flex-1">
               <Text className="text-sm font-medium text-foreground dark:text-zinc-50">Due date</Text>
               <AppInput className="" value={dueDate} onChangeText={setDueDate} placeholder="YYYY-MM-DD" accessibilityLabel="Due date" maxLength={10} />
@@ -221,6 +363,7 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
           </View>
           {estimate.trim() ? (
             <>
+              {annualCostId ? null : (
               <View className="z-10 gap-1">
                 <Text className="text-sm font-medium text-foreground dark:text-zinc-50">Category</Text>
                 <DropdownField
@@ -232,14 +375,15 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
                   menuClassName="max-h-44"
                 />
               </View>
+              )}
               <View className="gap-1">
                 <Text className="text-sm font-medium text-foreground dark:text-zinc-50">Group</Text>
-                <DropdownField value={group} options={PLAN_GROUP_OPTIONS as any} onChange={setGroup} menuStrategy="inline" triggerClassName="h-11 lg:h-9" />
+                <DropdownField value={group} options={PLAN_GROUP_OPTIONS as any} onChange={(v) => { setGroupTouched(true); setGroup(v); }} menuStrategy="inline" triggerClassName="h-11 lg:h-9" />
               </View>
               <View className="gap-1">
                 <Text className="text-sm font-medium text-foreground dark:text-zinc-50">Funding account (optional)</Text>
                 <DropdownField value={accountId} options={accountOptions} onChange={setAccountId} placeholder="No account" menuStrategy="inline" triggerClassName="h-11 lg:h-9" menuClassName="max-h-44" />
-                {category && suggestion.accountId ? (
+                {category && !annualCostId && suggestion.accountId ? (
                   <Text className="text-xs text-muted-foreground">{`Default for ${category.name}: ${accounts.find((a) => a.id === suggestion.accountId)?.name ?? ''}`}</Text>
                 ) : null}
               </View>
@@ -251,7 +395,15 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
               <DropdownField value={status} options={STATUS_OPTIONS} onChange={setStatus} menuStrategy="inline" triggerClassName="h-11 lg:h-9" />
             </View>
           ) : null}
-          <Text className="text-xs text-muted-foreground">Nothing is added to a month until you add it from that month&apos;s draft.</Text>
+          {annualCostId ? (
+            <Text className="text-xs text-muted-foreground" testID="year-item-budget-note">
+              {budgetInStatus && budgetInStatus !== 'DECIDED'
+                ? `${monthTitle(budgetInPid)} is already active. Add it from that month's draft.`
+                : `Added to ${monthTitle(budgetInPid)} when that month starts.`}
+            </Text>
+          ) : (
+            <Text className="text-xs text-muted-foreground">Nothing is added to a month until you add it from that month&apos;s draft.</Text>
+          )}
           {error ? <Text className="text-xs text-red-600 dark:text-red-300">{error}</Text> : null}
           <View className="flex-row flex-wrap justify-end gap-2">
             <AppButton label="Cancel" variant="outline" size="touch" onPress={onClose} />

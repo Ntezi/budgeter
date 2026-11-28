@@ -2,10 +2,10 @@
 // movement. A year item never creates a month or a transaction; it is only offered
 // to an existing DRAFT month whose id equals its Budget-in month.
 import { fromMinor, isMinor, toMinor } from '../money';
-import { isSafeId } from './defaultAccount';
+import { isSafeId, linkedLineIdForExpense } from './defaultAccount';
 
 export type YearItemKind = 'EVENT' | 'EXPENSE';
-export type YearItemStatus = 'ACTIVE' | 'DONE' | 'CANCELLED';
+export type YearItemStatus = 'ACTIVE' | 'DONE' | 'CANCELLED' | 'PAUSED';
 export type YearGroup = 'NEED' | 'WANT' | 'SAVINGS_DEBT';
 
 export type YearItem = {
@@ -22,6 +22,8 @@ export type YearItem = {
   group?: YearGroup;
   /** Category link: expense item doc id (BUDG-3). */
   sourceExpenseItemId?: string;
+  /** BUDG-45: annual cost (expense doc id) this item is linked to; linked items budget in on activation. */
+  annualCostId?: string;
   fundingAccountId?: string;
   status?: YearItemStatus;
   note?: string;
@@ -31,7 +33,7 @@ export type YearItem = {
 
 export type YearItemInput = Pick<
   YearItem,
-  'title' | 'kind' | 'dueDate' | 'budgetInPeriodId' | 'estimateMinor' | 'group' | 'sourceExpenseItemId' | 'fundingAccountId' | 'status' | 'note'
+  'title' | 'kind' | 'dueDate' | 'budgetInPeriodId' | 'estimateMinor' | 'group' | 'sourceExpenseItemId' | 'annualCostId' | 'fundingAccountId' | 'status' | 'note'
 >;
 
 export type LineLike = { id?: string; amount?: number; name?: string; group?: string; sourceType?: string; sourceId?: string; sourceRevision?: number };
@@ -41,7 +43,7 @@ export type PeriodLike = { status?: string } | null | undefined;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MONTH = /^(\d{4})-(\d{2})$/;
 const GROUPS: YearGroup[] = ['NEED', 'WANT', 'SAVINGS_DEBT'];
-const STATUSES: YearItemStatus[] = ['ACTIVE', 'DONE', 'CANCELLED'];
+const STATUSES: YearItemStatus[] = ['ACTIVE', 'DONE', 'CANCELLED', 'PAUSED'];
 
 export function isDateOnly(value: string) {
   const m = DATE.exec(String(value || ''));
@@ -81,7 +83,7 @@ export function validateYearItem(input: YearItemInput): string[] {
   if (input.group !== undefined && !GROUPS.includes(input.group)) errors.push('Unknown group.');
   if (input.status !== undefined && !STATUSES.includes(input.status)) errors.push('Unknown status.');
   if (input.kind !== undefined && input.kind !== 'EVENT' && input.kind !== 'EXPENSE') errors.push('Unknown kind.');
-  for (const id of [input.sourceExpenseItemId, input.fundingAccountId]) {
+  for (const id of [input.sourceExpenseItemId, input.annualCostId, input.fundingAccountId]) {
     if (id !== undefined && id !== '' && !isSafeId(id)) errors.push('Invalid reference.');
   }
   if ((input.note ?? '').length > 500) errors.push('Note is limited to 500 characters.');
@@ -104,8 +106,54 @@ export function offersForDraft(pid: string, period: PeriodLike, items: YearItem[
       hasEstimate(item) &&
       budgetInOf(item) === pid &&
       !lineIds.has(yearLineId(item.id)) &&
+      // BUDG-45: a linked item is already in the month when its annual cost line (exp_{id}) is.
+      !(isSafeId(item.annualCostId) && lineIds.has(linkedLineIdForExpense(item.annualCostId))) &&
       !skipped.has(item.id)
   );
+}
+
+/**
+ * Items an activation of month pid writes (BUDG-45): linked to an annual cost, ACTIVE (PAUSED,
+ * DONE and CANCELLED are skipped), with an estimate, budgeted in pid; capped. Pure filter: the
+ * transaction re-checks each one.
+ */
+export const ACTIVATION_CAP = 50;
+export function activationCandidates<T extends YearItem>(pid: string, items: T[]): T[] {
+  return items
+    .filter(
+      (item) =>
+        item.id &&
+        isSafeId(item.id) &&
+        isSafeId(item.annualCostId) &&
+        statusOf(item) === 'ACTIVE' &&
+        hasEstimate(item) &&
+        budgetInOf(item) === pid
+    )
+    .slice(0, ACTIVATION_CAP);
+}
+
+export type AnnualCostLike = { id?: string; name: string; amount?: number; group?: string; active?: boolean; tags?: string[]; defaultAccountId?: string };
+const fold = (v: string) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+export const SUGGESTION_MIN_CHARS = 2;
+export const SUGGESTION_MAX = 5;
+/**
+ * Annual costs matching a typed title (BUDG-45): case and diacritic insensitive contains on name
+ * or tags, name-prefix matches first then A-Z, paused after active, at most 5, none under 2 chars.
+ */
+export function suggestAnnualCosts<T extends AnnualCostLike>(rows: T[], text: string, max = SUGGESTION_MAX): T[] {
+  const q = fold(text.trim());
+  if (q.length < SUGGESTION_MIN_CHARS) return [];
+  const rank = (r: T) => (fold(r.name).startsWith(q) ? 0 : 1);
+  return rows
+    .filter((r) => r.id && isSafeId(r.id) && (fold(r.name).includes(q) || (r.tags ?? []).some((t) => fold(String(t)).includes(q))))
+    .sort(
+      (a, b) =>
+        Number(a.active === false) - Number(b.active === false) ||
+        rank(a) - rank(b) ||
+        fold(a.name).localeCompare(fold(b.name)) ||
+        String(a.id).localeCompare(String(b.id))
+    )
+    .slice(0, max);
 }
 
 export type LinkedLine = LineLike & { periodId: string };
