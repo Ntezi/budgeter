@@ -46,6 +46,8 @@ test('AC-1 the costs tab reads Annual costs; Repeats and the Plan Add cost picke
 });
 
 test('AC-2 suggestions: type, arrows and Enter pick, link by id, duplicates, paused, no match, Unlink, Escape', async ({ page }, info) => {
+  const textNodeErrors: string[] = []; // F1: no stray text node inside a View
+  page.on('console', (m) => /Unexpected text node/.test(m.text()) && textNodeErrors.push(m.text()));
   const guard = await signIn(page, info);
   await openForm(page);
   const title = titleInput(page);
@@ -111,6 +113,7 @@ test('AC-2 suggestions: type, arrows and Enter pick, link by id, duplicates, pau
   await expect(page.getByTestId('year-item-suggestions')).toBeVisible();
   await page.getByTestId('year-item-suggestion-exp-passport').click();
   await expect(page.getByTestId('year-item-linked')).toBeVisible();
+  expect(textNodeErrors).toEqual([]);
   guard.assertOnlyLoopback();
 });
 
@@ -201,5 +204,63 @@ test('AC-4 pick a fixture annual cost, Budget in differs from due, activation ad
   await page.goto('/budgets');
   await page.getByText('Year', { exact: true }).first().click();
   await expect(page.getByTestId(`year-item-${item.id}`).first()).toContainText(`In ${monthTitle(BUDGET_IN)} budget`);
+  guard.assertOnlyLoopback();
+});
+
+test('F3 Escape closes only the open suggestion list; the next Escape closes the sheet', async ({ page }, info) => {
+  const guard = await signIn(page, info);
+  await openForm(page);
+  const title = titleInput(page);
+  await title.click();
+  await title.pressSequentially('pas');
+  await expect(page.getByTestId('year-item-suggestions')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('year-item-suggestions')).toHaveCount(0);
+  await expect(page.getByTestId('year-item-sheet')).toBeVisible();
+  // Focus after the first Escape is not asserted: at w390 it can leave the field (recorded in build/README.md).
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('year-item-sheet')).toHaveCount(0, { timeout: 3000 });
+  guard.assertOnlyLoopback();
+});
+
+test.describe('touch pick', () => {
+  test.use({ hasTouch: true });
+  test('a tap on a suggestion links it (no keyboard, no timer)', async ({ page }, info) => {
+    const guard = await signIn(page, info);
+    await openForm(page);
+    await titleInput(page).tap();
+    await titleInput(page).pressSequentially('pass');
+    await page.getByTestId('year-item-suggestion-exp-passport').tap();
+    await expect(page.getByTestId('year-item-linked')).toContainText('Passport renewal');
+    await expect(page.getByLabel('Estimate')).toHaveValue('120.00');
+    guard.assertOnlyLoopback();
+  });
+});
+
+test('Addendum v2: two items on one annual cost and one Budget-in month give one line after Start', async ({ page }, info) => {
+  const guard = await signIn(page, info);
+  for (const name of ['Passport A', 'Passport B']) {
+    await openForm(page);
+    await titleInput(page).click();
+    await titleInput(page).pressSequentially('pass');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await titleInput(page).fill(name);
+    await page.getByLabel('Due date').fill(`${DUE}-15`);
+    await page.getByText(`${monthTitle(DUE)} (due month)`, { exact: true }).first().click();
+    await page.getByText(monthTitle(BUDGET_IN), { exact: true }).last().click();
+    await page.getByText('Save', { exact: true }).click();
+    await expect.poll(() => itemByTitle(name)).toBeTruthy();
+  }
+  await page.goto('/recurring');
+  await page.getByRole('button', { name: `Start ${monthTitle(BUDGET_IN)}` }).click();
+  await expect(page).toHaveURL(new RegExp(`/budgets/${BUDGET_IN}`));
+  await expect.poll(async () => (await lineIds(BUDGET_IN)).filter((id) => id.startsWith('year_')).length).toBe(1);
+  await page.goto('/recurring');
+  await page.getByRole('button', { name: `Start ${monthTitle(BUDGET_IN)}` }).click();
+  await expect(page).toHaveURL(new RegExp(`/budgets/${BUDGET_IN}`));
+  expect((await lineIds(BUDGET_IN)).filter((id) => id.startsWith('year_')).length).toBe(1);
+  expect((await listIds('periods', BUDGET_IN, 'annualCostGuards')).map((g) => g.id)).toEqual(['exp-passport']);
+  expect((await listIds('periods', BUDGET_IN, 'allocations')).filter((a) => a.id.startsWith('item_plan_year_')).length).toBeLessThanOrEqual(1);
   guard.assertOnlyLoopback();
 });

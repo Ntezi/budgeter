@@ -16,7 +16,7 @@ export type SourceCollection = 'expenses' | 'recurring';
 
 export class PlanLineError extends Error {
   constructor(
-    public code: 'LOCKED' | 'NO_PERIOD' | 'NO_LINE' | 'NOT_LINKED' | 'NO_SOURCE' | 'ACCOUNT_UNUSABLE' | 'INVALID',
+    public code: 'LOCKED' | 'NO_PERIOD' | 'NO_LINE' | 'NOT_LINKED' | 'NO_SOURCE' | 'ACCOUNT_UNUSABLE' | 'INVALID' | 'DUPLICATE_COST',
     message: string
   ) {
     super(message);
@@ -52,6 +52,29 @@ export function lineRef(ctx: Ctx, lineId: string) {
 export function allocationRef(ctx: Ctx, lineId: string) {
   return doc(ctx.firestore, 'users', ctx.userId, 'periods', ctx.periodDocId, 'allocations', `item_plan_${lineId}`);
 }
+
+import { monthTitle } from '../rules/months';
+
+/** BUDG-45 per-period identity guard: one doc per annual cost and month, written with its line in one transaction. */
+export function guardRef(ctx: Ctx, annualCostId: string) {
+  if (!isSafeId(annualCostId)) throw new PlanLineError('INVALID', 'Invalid annual cost id.');
+  return doc(ctx.firestore, 'users', ctx.userId, 'periods', ctx.periodDocId, 'annualCostGuards', annualCostId);
+}
+/** taken = the guard exists and the line it points at still exists (a manually deleted line leaves a stale guard that is free). */
+export async function readGuard(tx: Transaction, ctx: Ctx, annualCostId: string) {
+  const g = await tx.get(guardRef(ctx, annualCostId));
+  if (!g.exists()) return { taken: false as const, exists: false as const };
+  const lineId = String(g.data()?.lineId || '');
+  if (!isSafeId(lineId)) return { taken: false as const, exists: true as const };
+  const line = await tx.get(lineRef(ctx, lineId));
+  if (!line.exists()) return { taken: false as const, exists: true as const };
+  return { taken: true as const, exists: true as const, lineId, lineName: String(line.data()?.name || '') };
+}
+export function writeGuard(tx: Transaction, ctx: Ctx, annualCostId: string, line: { lineId: string; sourceType: string; sourceId: string }) {
+  tx.set(guardRef(ctx, annualCostId), { annualCostId, ...line, periodId: ctx.periodId, ...ws(ctx), at: serverTimestamp() });
+}
+export const duplicateCostMessage = (periodId: string, lineName: string) =>
+  `${monthTitle(periodId)} already has this annual cost${lineName ? ` (${lineName})` : ''}. Edit that line instead.`;
 
 export async function requireDraft(tx: Transaction, ctx: Ctx) {
   const snap = await tx.get(periodRef(ctx));
@@ -123,6 +146,8 @@ export async function addLinkedExpenseLine(ctx: Ctx, input: AddLinkedLineInput) 
     const existing = await tx.get(lineRef(ctx, lineId));
     if (existing.exists()) return { created: false, lineId };
     if (input.accountId) await requireUsableAccount(tx, ctx, input.accountId);
+    const guard = await readGuard(tx, ctx, input.expenseItemId);
+    if (guard.taken && guard.lineId !== lineId) throw new PlanLineError('DUPLICATE_COST', duplicateCostMessage(ctx.periodId, guard.lineName));
     const choice = !input.accountId ? undefined : input.accountId === input.suggestedAccountId ? 'DEFAULT' : 'EXPLICIT';
     tx.set(lineRef(ctx, lineId), {
       name: input.name,
@@ -138,6 +163,7 @@ export async function addLinkedExpenseLine(ctx: Ctx, input: AddLinkedLineInput) 
       ...ws(ctx),
       createdAt: serverTimestamp(),
     });
+    writeGuard(tx, ctx, input.expenseItemId, { lineId, sourceType: 'EXPENSE_ITEM', sourceId: input.expenseItemId });
     if (input.accountId) {
       await writeLineAllocation(tx, ctx, lineId, { name: input.name, amount: input.amount, tag: input.tag }, input.accountId);
     }

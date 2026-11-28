@@ -83,7 +83,11 @@ export function useSheet() {
     };
     // Escape closes from anywhere in the sheet, a focused text field included.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') hideRef.current();
+      if (e.key !== 'Escape') return;
+      // BUDG-45: a focused combobox with its list open closes the list itself; the next Escape closes the sheet.
+      const el = document.activeElement;
+      if (el?.getAttribute('role') === 'combobox' && el.getAttribute('aria-expanded') === 'true') return;
+      hideRef.current();
     };
     window.addEventListener('popstate', onPop);
     window.addEventListener('keydown', onKey, true);

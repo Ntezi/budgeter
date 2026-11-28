@@ -17,7 +17,7 @@ import { fmtMoney } from '@/lib/format';
 import { PLAN_GROUP_OPTIONS } from '@/lib/groups';
 import { monthTitle } from '@/lib/rules/months';
 import { suggestionForSource } from '@/lib/rules/defaultAccount';
-import { budgetInChoices, budgetInOf, suggestAnnualCosts, validateYearItem, type PreviewRow, type YearGroup, type YearItemInput, type YearItemStatus } from '@/lib/rules/yearPlan';
+import { budgetInChoices, budgetInOf, linkNeedsOpenMonth, suggestAnnualCosts, validateYearItem, type PreviewRow, type YearGroup, type YearItemInput, type YearItemStatus } from '@/lib/rules/yearPlan';
 
 type Props = {
   uid: string;
@@ -178,7 +178,7 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
       note: item?.note,
     };
     const errors = validateYearItem(input);
-    if (!errors.length && input.annualCostId && budgetInStatus === 'DECIDED') {
+    if (!errors.length && budgetInStatus === 'DECIDED' && linkNeedsOpenMonth(input, item)) {
       errors.push(`${monthTitle(budgetInOf(input))} is closed. Choose another month.`);
     }
     if (errors.length) {
@@ -336,7 +336,8 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
                 <AppButton label="Unlink" variant="ghost" size="touch" onPress={unlink} testID="year-item-unlink" />
               </View>
             ) : null}
-          </View>          <View className="z-20 flex-col gap-3 md:flex-row">
+          </View>
+          <View className="z-20 flex-col gap-3 md:flex-row">
             <View className="gap-1 md:flex-1">
               <Text className="text-sm font-medium text-foreground dark:text-zinc-50">Due date</Text>
               <AppInput className="" value={dueDate} onChangeText={setDueDate} placeholder="YYYY-MM-DD" accessibilityLabel="Due date" maxLength={10} />

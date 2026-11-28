@@ -6,7 +6,9 @@ import { RegularCostsView } from '@/components/regular/RegularCostsView';
 import { draftValues, type RegularDraft, type RegularGroup, type RegularItem } from '@/components/regular/types';
 import { useWorkspaceUid } from '@/providers/WorkspaceProvider';
 import { addExpense, deleteExpense, type ExpenseItem, updateExpense, watchExpenses } from '@/lib/repo/expenses';
-import { addPlanItem, type PlanItem, watchPlanTotals } from '@/lib/repo/plans';
+import { type PlanItem, watchPlanTotals } from '@/lib/repo/plans';
+import { addLinkedPlanLine } from '@/lib/repo/planLines';
+import { createPeriodIfAbsent } from '@/lib/repo/periodCreate';
 import { addRecurring } from '@/lib/repo/recurring';
 import { periodIdFromDate, periodTitleFromId, watchPeriods } from '@/lib/repo/periods';
 
@@ -74,14 +76,24 @@ export default function ExpensesScreen() {
     const targetPid = selectedPid || periodIdFromDate();
     const maxPriority = planItems.reduce((max, item) => Math.max(max, Number((item as any).priority) || 0), 0);
     try {
-      await addPlanItem(uid, targetPid, {
+      // BUDG-45: the month is started through the supported path (a no-op when it exists), then the
+      // cost is added once per month through the identity guard (line exp_{id}).
+      await createPeriodIfAbsent(uid, targetPid);
+      const result = await addLinkedPlanLine(uid, targetPid, {
+        expenseItemId: row.id,
         name: row.name,
         amount: row.amount,
-        group: row.group as any,
+        group: row.group as string,
         tags: row.tags ?? [],
         priority: maxPriority + 1,
-      } as any);
-      // Automatically deactivate from expenses (unchanged behaviour).
+        accountId: '',
+        suggestedAccountId: '',
+      });
+      if (!result.created) {
+        setNotice(`${row.name} is already in ${periodTitleFromId(targetPid)}.`);
+        return;
+      }
+      // Automatically deactivate from expenses (unchanged behaviour), only after a real add.
       await updateExpense(uid, row.id, { active: false });
       const msg = `${row.name} added to ${periodTitleFromId(targetPid)} and paused here.`;
       setNotice(msg);

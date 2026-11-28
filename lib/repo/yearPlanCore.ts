@@ -11,6 +11,9 @@ import {
   arrayUnion,
   collection,
   deleteField,
+  limit,
+  query,
+  where,
   doc,
   getDoc,
   getDocs,
@@ -38,9 +41,13 @@ import {
 import {
   PlanLineError,
   allocationRef,
+  duplicateCostMessage,
+  guardRef,
   lineRef,
+  readGuard,
   requireDraft,
   requireUsableAccount,
+  writeGuard,
   writeLineAllocation,
   type Ctx,
 } from './planLinesCore';
@@ -55,7 +62,7 @@ export type YearCtx = {
 };
 
 export class YearPlanError extends Error {
-  constructor(public code: 'INVALID' | 'NO_ITEM' | 'STALE' | 'NOT_OFFERED', message: string) {
+  constructor(public code: 'INVALID' | 'NO_ITEM' | 'STALE' | 'NOT_OFFERED' | 'DUPLICATE_COST', message: string) {
     super(message);
     this.name = 'YearPlanError';
   }
@@ -187,7 +194,31 @@ export async function applyYearItemEdit(
         updates.push({ m, lineId, hasAlloc: alloc.exists() });
       }
     }
+    // BUDG-45 relink: DRAFT months that hold this item's line move their guard to the new cost, or the edit is refused.
+    const nextCost = isSafeId(input.annualCostId) ? input.annualCostId : '';
+    const prevCost = isSafeId(item.annualCostId) ? item.annualCostId : '';
+    const relinks: { m: Ctx; lineId: string; dropPrev: boolean }[] = [];
+    if (nextCost && nextCost !== prevCost) {
+      for (const pid of item.linkedPeriodIds ?? []) {
+        if (!isSafeId(pid)) continue;
+        const m = monthCtx(c, pid);
+        const p = await tx.get(doc(c.firestore, 'users', c.userId, 'periods', m.periodDocId));
+        if (!p.exists() || p.data()?.status === 'DECIDED') continue;
+        const lineId = yearLineId(itemId);
+        const line = await tx.get(lineRef(m, lineId));
+        if (!line.exists()) continue;
+        const guard = await readGuard(tx, m, nextCost);
+        if (guard.taken && guard.lineId !== lineId) throw new YearPlanError('DUPLICATE_COST', duplicateCostMessage(pid, guard.lineName));
+        const prev = prevCost ? await tx.get(guardRef(m, prevCost)) : null;
+        relinks.push({ m, lineId, dropPrev: Boolean(prev?.exists() && prev.data()?.lineId === lineId) });
+      }
+    }
     tx.update(ref, { ...itemFields(input, true), revision: revision + 1, updatedAt: serverTimestamp() });
+    for (const r of relinks) {
+      if (r.dropPrev) tx.delete(guardRef(r.m, prevCost));
+      writeGuard(tx, r.m, nextCost, { lineId: r.lineId, sourceType: 'YEAR_ITEM', sourceId: itemId });
+      tx.update(lineRef(r.m, r.lineId), { annualCostId: nextCost, updatedAt: serverTimestamp() });
+    }
     for (const u of updates) {
       const amount = fromMinor(next.estimateMinor!);
       tx.update(lineRef(u.m, u.lineId), {
@@ -237,10 +268,14 @@ export async function includeYearItem(c: YearCtx, periodId: string, input: Inclu
     if (!itemSnap.exists()) throw new YearPlanError('NO_ITEM', 'Year item not found.');
     const item = itemSnap.data() as YearItem;
     // BUDG-45: a linked item whose annual cost line is already in the month is not added twice.
+    let guardTaken: { lineId: string; lineName: string } | null = null;
     if (isSafeId(item.annualCostId)) {
       const pre = await tx.get(lineRef(m, linkedLineIdForExpense(item.annualCostId)));
-      if (pre.exists()) return { created: false, lineId };
+      const guard = await readGuard(tx, m, item.annualCostId);
+      if (pre.exists()) throw new YearPlanError('DUPLICATE_COST', duplicateCostMessage(periodId, String(pre.data()?.name || '')));
+      if (guard.taken && guard.lineId !== lineId) guardTaken = { lineId: guard.lineId, lineName: guard.lineName };
     }
+    if (guardTaken) throw new YearPlanError('DUPLICATE_COST', duplicateCostMessage(periodId, guardTaken.lineName));
     if (statusOf(item) !== 'ACTIVE' || !hasEstimate(item) || budgetInOf(item) !== periodId) {
       throw new YearPlanError('NOT_OFFERED', 'This item is not planned for this month.');
     }
@@ -258,12 +293,14 @@ export async function includeYearItem(c: YearCtx, periodId: string, input: Inclu
       sourceType: 'YEAR_ITEM',
       sourceId: input.itemId,
       sourceRevision: Number(item.revision ?? 0),
+      ...(isSafeId(item.annualCostId) ? { annualCostId: item.annualCostId } : {}),
       ...(input.accountId ? { plannedAccountId: input.accountId, accountChoice: choice } : {}),
       ...(input.suggestedAccountId ? { suggestedAccountId: input.suggestedAccountId } : {}),
       periodId,
       ...ws(c),
       createdAt: serverTimestamp(),
     });
+    if (isSafeId(item.annualCostId)) writeGuard(tx, m, item.annualCostId, { lineId, sourceType: 'YEAR_ITEM', sourceId: input.itemId });
     if (input.accountId) await writeLineAllocation(tx, m, lineId, { name, amount, tag: input.tag }, input.accountId);
     tx.set(decisionRef(m, input.itemId), { decision: 'INCLUDED', at: serverTimestamp(), periodId, ...ws(c) });
     tx.update(itemRef(c, input.itemId), { linkedPeriodIds: arrayUnion(periodId), updatedAt: serverTimestamp() });
@@ -301,13 +338,19 @@ export async function unskipYearItem(c: YearCtx, periodId: string, itemId: strin
 export async function removeYearLine(c: YearCtx, periodId: string, itemId: string) {
   const m = monthCtx(c, periodId);
   const lineId = yearLineId(itemId);
+  // Spending posted against the line blocks the removal (checked before the transaction; a residual race remains).
+  const spent = await getDocs(query(collection(c.firestore, 'users', c.userId, 'periods', m.periodDocId, 'transactions'), where('planItemId', '==', lineId), limit(1)));
+  if (!spent.empty) throw new YearPlanError('INVALID', 'This line has spending. Remove or move the spending first.');
   return runTransaction(c.firestore, async (tx) => {
     await requireDraft(tx, m);
     const line = await tx.get(lineRef(m, lineId));
     const alloc = await tx.get(allocationRef(m, lineId));
     const item = await tx.get(itemRef(c, itemId));
+    const costId = line.exists() && isSafeId(line.data()?.annualCostId) ? String(line.data()?.annualCostId) : '';
+    const guardSnap = costId ? await tx.get(guardRef(m, costId)) : null;
     if (line.exists()) tx.delete(lineRef(m, lineId));
     if (alloc.exists()) tx.delete(allocationRef(m, lineId));
+    if (guardSnap?.exists() && guardSnap.data()?.lineId === lineId) tx.delete(guardRef(m, costId));
     tx.delete(decisionRef(m, itemId));
     if (item.exists()) tx.update(itemRef(c, itemId), { linkedPeriodIds: arrayRemove(periodId), updatedAt: serverTimestamp() });
     return { removed: line.exists() };
@@ -348,6 +391,12 @@ export async function createPeriodWithAnnualCosts(
       .map((d) => ({ ...(d.data() as YearItem), id: d.id }))
       .filter((row) => (c.workspaceId ? String((row as { workspaceId?: string }).workspaceId || '') === c.workspaceId : true));
     candidates = activationCandidates(periodId, rows) as (YearItem & { id: string })[];
+    // Orphan lines under a missing period are pre-existing lines we cannot match by id (old "Add to month"
+    // lines have a random id): create the month, add no annual lines; the items stay offered for an explicit Add.
+    if (candidates.length) {
+      const orphan = await getDocs(query(collection(c.firestore, 'users', c.userId, 'periods', m.periodDocId, 'planItems'), limit(1)));
+      if (!orphan.empty) candidates = [];
+    }
   } catch {
     // Items unreadable: the month is still created; items stay offered through the explicit Add.
     return plain();
@@ -355,6 +404,7 @@ export async function createPeriodWithAnnualCosts(
   if (!candidates.length) return plain();
   const periodRef = doc(c.firestore, 'users', c.userId, 'periods', m.periodDocId);
   return runTransaction(c.firestore, async (tx) => {
+    // All reads first, then all writes.
     const period = await tx.get(periodRef);
     if (period.exists()) return { created: false, status: period.data()?.status === 'DECIDED' ? 'DECIDED' : 'DRAFT', added: 0 } as PeriodCreateResult & { added: number };
     const reads = [];
@@ -367,13 +417,32 @@ export async function createPeriodWithAnnualCosts(
       const account = fundingId ? await tx.get(doc(c.firestore, 'users', c.userId, 'accounts', fundingId)) : null;
       reads.push({ itemSnap, yearLine, expLine, decision, fundingId, account });
     }
+    // Winner order comes from the data read here: createdAt (missing = last), then id.
+    const millis = (v: unknown) => (v && typeof (v as { toMillis?: () => number }).toMillis === 'function' ? (v as { toMillis: () => number }).toMillis() : Number.MAX_SAFE_INTEGER);
+    const eligible = reads
+      .filter((r) => {
+        if (!r.itemSnap.exists() || r.yearLine.exists() || r.expLine.exists() || r.decision.exists()) return false;
+        const item = r.itemSnap.data() as YearItem;
+        if (statusOf(item) !== 'ACTIVE' || !hasEstimate(item) || budgetInOf(item) !== periodId || !isSafeId(item.annualCostId)) return false;
+        return !(c.workspaceId && String((item as { workspaceId?: string }).workspaceId || '') !== c.workspaceId);
+      })
+      .sort(
+        (a, b) =>
+          millis((a.itemSnap.data() as { createdAt?: unknown }).createdAt) - millis((b.itemSnap.data() as { createdAt?: unknown }).createdAt) ||
+          a.itemSnap.id.localeCompare(b.itemSnap.id)
+      );
+    const guards = new Map<string, boolean>(); // annualCostId -> taken
+    for (const r of eligible) {
+      const cost = String((r.itemSnap.data() as YearItem).annualCostId);
+      if (!guards.has(cost)) guards.set(cost, (await readGuard(tx, m, cost)).taken);
+    }
     tx.set(periodRef, { ...blankPeriodDoc(periodId, title, options), createdAt: serverTimestamp() });
     let added = 0;
-    for (const r of reads) {
-      if (!r.itemSnap.exists() || r.yearLine.exists() || r.expLine.exists() || r.decision.exists()) continue;
+    for (const r of eligible) {
       const item = r.itemSnap.data() as YearItem;
-      if (statusOf(item) !== 'ACTIVE' || !hasEstimate(item) || budgetInOf(item) !== periodId || !isSafeId(item.annualCostId)) continue;
-      if ((c.workspaceId ? String((item as { workspaceId?: string }).workspaceId || '') !== c.workspaceId : false)) continue;
+      const cost = String(item.annualCostId);
+      if (guards.get(cost)) continue; // the first eligible item per cost wins; the others get no line and no decision
+      guards.set(cost, true);
       const itemId = r.itemSnap.id;
       const lineId = yearLineId(itemId);
       const usable =
@@ -391,13 +460,14 @@ export async function createPeriodWithAnnualCosts(
         sourceType: 'YEAR_ITEM',
         sourceId: itemId,
         sourceRevision: Number(item.revision ?? 0),
-        annualCostId: item.annualCostId,
+        annualCostId: cost,
         ...(usable ? { plannedAccountId: usable, accountChoice: 'DEFAULT' } : {}),
         ...(r.fundingId ? { suggestedAccountId: r.fundingId } : {}),
         periodId,
         ...ws(c),
         createdAt: serverTimestamp(),
       });
+      writeGuard(tx, m, cost, { lineId, sourceType: 'YEAR_ITEM', sourceId: itemId });
       if (usable) await writeLineAllocation(tx, m, lineId, { name, amount, tag: planGroupToTag(group as Parameters<typeof planGroupToTag>[0]) }, usable);
       tx.set(decisionRef(m, itemId), { decision: 'INCLUDED', by: 'ACTIVATION', at: serverTimestamp(), periodId, ...ws(c) });
       tx.update(itemRef(c, itemId), { linkedPeriodIds: arrayUnion(periodId), updatedAt: serverTimestamp() });

@@ -36,7 +36,7 @@ export type YearItemInput = Pick<
   'title' | 'kind' | 'dueDate' | 'budgetInPeriodId' | 'estimateMinor' | 'group' | 'sourceExpenseItemId' | 'annualCostId' | 'fundingAccountId' | 'status' | 'note'
 >;
 
-export type LineLike = { id?: string; amount?: number; name?: string; group?: string; sourceType?: string; sourceId?: string; sourceRevision?: number };
+export type LineLike = { id?: string; annualCostId?: string; amount?: number; name?: string; group?: string; sourceType?: string; sourceId?: string; sourceRevision?: number };
 export type DecisionLike = { id?: string; decision?: 'SKIPPED' | 'INCLUDED' };
 export type PeriodLike = { status?: string } | null | undefined;
 
@@ -97,6 +97,7 @@ export function validateYearItem(input: YearItemInput): string[] {
 export function offersForDraft(pid: string, period: PeriodLike, items: YearItem[], lines: LineLike[], decisions: DecisionLike[]) {
   if (!period || (period.status ?? 'DRAFT') !== 'DRAFT') return [];
   const lineIds = new Set(lines.map((l) => l.id));
+  const coveredCosts = new Set(lines.map((l) => l.annualCostId).filter(Boolean)); // BUDG-45: any line carrying the cost covers it
   const skipped = new Set(decisions.filter((d) => d.decision === 'SKIPPED').map((d) => d.id));
   return items.filter(
     (item) =>
@@ -107,7 +108,7 @@ export function offersForDraft(pid: string, period: PeriodLike, items: YearItem[
       budgetInOf(item) === pid &&
       !lineIds.has(yearLineId(item.id)) &&
       // BUDG-45: a linked item is already in the month when its annual cost line (exp_{id}) is.
-      !(isSafeId(item.annualCostId) && lineIds.has(linkedLineIdForExpense(item.annualCostId))) &&
+      !(isSafeId(item.annualCostId) && (lineIds.has(linkedLineIdForExpense(item.annualCostId)) || coveredCosts.has(item.annualCostId))) &&
       !skipped.has(item.id)
   );
 }
@@ -130,6 +131,19 @@ export function activationCandidates<T extends YearItem>(pid: string, items: T[]
         budgetInOf(item) === pid
     )
     .slice(0, ACTIVATION_CAP);
+}
+
+/**
+ * BUDG-45 F2: a linked item may not choose a closed month only when its link or Budget-in month is new or changed
+ * against the saved item, so historical linked items stay editable.
+ */
+export function linkNeedsOpenMonth(
+  input: Pick<YearItem, 'annualCostId' | 'budgetInPeriodId' | 'dueDate'>,
+  saved?: Pick<YearItem, 'annualCostId' | 'budgetInPeriodId' | 'dueDate'> | null
+) {
+  if (!input.annualCostId) return false;
+  if (!saved) return true;
+  return saved.annualCostId !== input.annualCostId || budgetInOf(saved) !== budgetInOf(input);
 }
 
 export type AnnualCostLike = { id?: string; name: string; amount?: number; group?: string; active?: boolean; tags?: string[]; defaultAccountId?: string };

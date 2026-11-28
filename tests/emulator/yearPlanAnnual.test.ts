@@ -192,3 +192,152 @@ test('a month with no linked items is created exactly as before', async () => {
   assert.deepEqual([p.status, p.incomeTotal], ['DRAFT', 0]);
   assert.deepEqual(await lines('2042-04'), []);
 });
+
+// ---- Addendum v2: per-period identity guard (release blocker: two items, one cost, one month) ----
+import { deleteDoc } from 'firebase/firestore';
+import { applyYearItemEdit, monthCtx, removeYearLine } from '../../lib/repo/yearPlanCore';
+import { addLinkedExpenseLine } from '../../lib/repo/planLinesCore';
+
+const COST = (n: string) => ({ annualCostId: `g-${n}-${T}`, sourceExpenseItemId: `g-${n}-${T}` });
+const guardIds = async (pid: string) => (await getDocs(collection(db, 'users', uid, 'periods', pid, 'annualCostGuards'))).docs.map((d) => d.id).sort();
+const mkPeriod = (pid: string) => createPeriodDocIfAbsent(db, uid, pid, pid, pid);
+const addIn = (pid: string, itemId: string) => includeYearItem(c, pid, { itemId, accountId: '', suggestedAccountId: '', group: 'NEED', tag: 'NEEDS' });
+const dup = /already has this annual cost/;
+
+test('repro pair: two items, one cost, one month -> one line, one guard, one allocation (sequential and x3 concurrent)', async () => {
+  const pid = '2051-02';
+  const cost = COST('pair');
+  const a = await item({ budgetInPeriodId: pid, title: 'Pair A', ...cost });
+  const b = await item({ budgetInPeriodId: pid, title: 'Pair B', ...cost });
+  const res = await createPeriodWithAnnualCosts(c, pid, 'Feb 2051');
+  assert.equal(res.added, 1);
+  const ls = (await lines(pid)).filter((x) => x.startsWith('year_'));
+  assert.equal(ls.length, 1);
+  assert.deepEqual(await guardIds(pid), [cost.annualCostId]);
+  assert.equal((await lines(pid, 'allocations')).length, 1);
+  assert.deepEqual(await lines(pid, 'yearDecisions'), [ls[0].slice(5)], 'the loser gets no decision');
+  assert.ok([a, b].includes(ls[0].slice(5)));
+  // concurrent, new month
+  const pid2 = '2051-03';
+  const c2 = COST('pair2');
+  await item({ budgetInPeriodId: pid2, title: 'P2 A', ...c2 });
+  await item({ budgetInPeriodId: pid2, title: 'P2 B', ...c2 });
+  await Promise.all([1, 2, 3].map(() => createPeriodWithAnnualCosts(c, pid2, 'Mar 2051')));
+  assert.equal((await lines(pid2)).filter((x) => x.startsWith('year_')).length, 1);
+  assert.deepEqual(await guardIds(pid2), [c2.annualCostId]);
+  assert.equal((await lines(pid2, 'allocations')).length, 1);
+});
+
+test('activation then explicit Add of the other item is refused; retry of the winner is a no-op', async () => {
+  const pid = '2051-04';
+  const cost = COST('act');
+  const a = await item({ budgetInPeriodId: pid, title: 'Act A', ...cost });
+  const b = await item({ budgetInPeriodId: pid, title: 'Act B', ...cost });
+  await createPeriodWithAnnualCosts(c, pid, 'Apr 2051');
+  const winner = (await lines(pid)).find((x) => x.startsWith('year_'))!.slice(5);
+  const loser = winner === a ? b : a;
+  await assert.rejects(addIn(pid, loser), dup);
+  assert.equal((await addIn(pid, winner)).created, false);
+  assert.equal((await lines(pid)).filter((x) => x.startsWith('year_')).length, 1);
+  assert.equal((await lines(pid, 'allocations')).length, 1);
+});
+
+test('two explicit Adds of different items at once: one line, one DUPLICATE_COST', async () => {
+  const pid = '2051-05';
+  const cost = COST('adds');
+  const a = await item({ budgetInPeriodId: pid, title: 'Add A', ...cost });
+  const b = await item({ budgetInPeriodId: pid, title: 'Add B', ...cost });
+  await mkPeriod(pid);
+  const out = await Promise.allSettled([addIn(pid, a), addIn(pid, b)]);
+  assert.equal(out.filter((r) => r.status === 'fulfilled' && r.value.created).length, 1);
+  assert.equal(out.filter((r) => r.status === 'rejected').length, 1);
+  assert.match(String((out.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason.message), dup);
+  assert.equal((await lines(pid)).filter((x) => x.startsWith('year_')).length, 1);
+  assert.deepEqual(await guardIds(pid), [cost.annualCostId]);
+});
+
+test('same cost in two months and two years gets one line each; two costs with one label get two', async () => {
+  const cost = COST('span');
+  const ids: string[] = [];
+  for (const pid of ['2052-02', '2052-03', '2053-02']) {
+    ids.push(await item({ budgetInPeriodId: pid, title: 'Span', ...cost, dueDate: `${pid}-20` }));
+    await createPeriodWithAnnualCosts(c, pid, pid);
+    assert.equal((await lines(pid)).filter((x) => x.startsWith('year_')).length, 1, pid);
+    assert.deepEqual(await guardIds(pid), [cost.annualCostId]);
+  }
+  const pid = '2052-04';
+  await item({ budgetInPeriodId: pid, title: 'Same label', ...COST('lab1') });
+  await item({ budgetInPeriodId: pid, title: 'Same label', ...COST('lab2') });
+  await createPeriodWithAnnualCosts(c, pid, pid);
+  assert.equal((await lines(pid)).filter((x) => x.startsWith('year_')).length, 2);
+  assert.equal((await guardIds(pid)).length, 2);
+});
+
+test('legacy random-id line under a missing period: month created, no annual line added', async () => {
+  const pid = '2052-05';
+  await item({ budgetInPeriodId: pid, title: 'Legacy cost', ...COST('leg') });
+  await setDoc(doc(db, 'users', uid, 'periods', pid, 'planItems', 'legacyrandom1'), { name: 'Legacy cost', amount: 5, group: 'NEED', tags: [] });
+  const res = await createPeriodWithAnnualCosts(c, pid, pid);
+  assert.deepEqual([res.created, res.added], [true, 0]);
+  assert.deepEqual(await lines(pid), ['legacyrandom1']);
+  assert.deepEqual(await guardIds(pid), []);
+});
+
+test('picker path and year path share the guard; stale guard (line deleted) is taken over', async () => {
+  const pid = '2052-06';
+  const cost = COST('pick');
+  await mkPeriod(pid);
+  const m = monthCtx(c, pid);
+  const first = await addLinkedExpenseLine(m, { expenseItemId: cost.annualCostId, name: 'Picker', amount: 10, group: 'NEED', tag: 'NEEDS', accountId: '', suggestedAccountId: '' });
+  assert.equal(first.created, true);
+  const y = await item({ budgetInPeriodId: pid, title: 'Year item', ...cost });
+  await assert.rejects(addIn(pid, y), dup);
+  // manual delete of the picker line leaves a stale guard that is free
+  await deleteDoc(doc(db, 'users', uid, 'periods', pid, 'planItems', `exp_${cost.annualCostId}`));
+  assert.equal((await addIn(pid, y)).created, true);
+  assert.equal((await get('periods', pid, 'annualCostGuards', cost.annualCostId)).lineId, `year_${y}`);
+  // reverse: picker add refused while the year line holds the guard
+  await assert.rejects(addLinkedExpenseLine(m, { expenseItemId: cost.annualCostId, name: 'Picker', amount: 10, group: 'NEED', tag: 'NEEDS', accountId: '', suggestedAccountId: '' }), dup);
+});
+
+test('relink moves the guard of a DRAFT month or is refused; unlink keeps line and guard', async () => {
+  const pid = '2052-07';
+  const costA = COST('relA');
+  const costB = COST('relB');
+  const costC = COST('relC');
+  const x = await item({ budgetInPeriodId: pid, title: 'Relink me', ...costA });
+  const other = await item({ budgetInPeriodId: pid, title: 'Holds C', ...costC });
+  await mkPeriod(pid);
+  await addIn(pid, x);
+  await addIn(pid, other);
+  const rev = async () => Number((await get('yearItems', x)).revision);
+  const input = (cost?: { annualCostId: string; sourceExpenseItemId: string }): YearItemInput => linked({ budgetInPeriodId: pid, title: 'Relink me', ...(cost ?? { annualCostId: undefined, sourceExpenseItemId: undefined }) });
+  // taken -> refused, nothing changes
+  await assert.rejects(applyYearItemEdit(c, x, input(costC), { expectedRevision: await rev(), applyToDrafts: false }), dup);
+  assert.equal((await get('periods', pid, 'planItems', `year_${x}`)).annualCostId, costA.annualCostId);
+  // free -> guard moves
+  await applyYearItemEdit(c, x, input(costB), { expectedRevision: await rev(), applyToDrafts: false });
+  assert.equal((await get('periods', pid, 'planItems', `year_${x}`)).annualCostId, costB.annualCostId);
+  assert.deepEqual((await guardIds(pid)).sort(), [costB.annualCostId, costC.annualCostId].sort());
+  // unlink keeps line and guard
+  await applyYearItemEdit(c, x, input(), { expectedRevision: await rev(), applyToDrafts: false });
+  assert.equal((await getDoc(doc(db, 'users', uid, 'periods', pid, 'planItems', `year_${x}`))).exists(), true);
+  assert.ok((await guardIds(pid)).includes(costB.annualCostId));
+});
+
+test('remove frees the guard; a line with spending is not removed', async () => {
+  const pid = '2052-08';
+  const cost = COST('rm');
+  const a = await item({ budgetInPeriodId: pid, title: 'Rm A', ...cost });
+  const b = await item({ budgetInPeriodId: pid, title: 'Rm B', ...cost });
+  await mkPeriod(pid);
+  await addIn(pid, a);
+  await setDoc(doc(db, 'users', uid, 'periods', pid, 'transactions', `tx-${T}`), { planItemId: `year_${a}`, amount: 1, type: 'EXPENSE' });
+  await assert.rejects(removeYearLine(c, pid, a), /spending/);
+  assert.equal((await getDoc(doc(db, 'users', uid, 'periods', pid, 'planItems', `year_${a}`))).exists(), true);
+  await deleteDoc(doc(db, 'users', uid, 'periods', pid, 'transactions', `tx-${T}`));
+  await removeYearLine(c, pid, a);
+  assert.deepEqual(await guardIds(pid), []);
+  assert.equal((await addIn(pid, b)).created, true);
+  assert.equal((await lines(pid, 'allocations')).length, 0, 'no allocation without a line');
+});

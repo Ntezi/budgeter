@@ -143,3 +143,19 @@ test('BUDG-45 suggestAnnualCosts: case and accents, prefix first, paused last, d
   assert.deepEqual(suggestAnnualCosts(rows, 'zzz'), []);
   assert.equal(suggestAnnualCosts(Array.from({ length: 9 }, (_, i) => ({ id: `r${i}`, name: `Cost ${i}` })), 'cost').length, 5);
 });
+
+import { linkNeedsOpenMonth } from '../../lib/rules/yearPlan';
+test('BUDG-45 F2: closed-month check only for a new or changed link or Budget-in month', () => {
+  const saved = { annualCostId: 'c1', budgetInPeriodId: '2030-03', dueDate: '2030-05-01' };
+  assert.equal(linkNeedsOpenMonth({ ...saved }, saved), false, 'unchanged historical item stays editable');
+  assert.equal(linkNeedsOpenMonth({ ...saved, annualCostId: 'c2' }, saved), true);
+  assert.equal(linkNeedsOpenMonth({ ...saved, budgetInPeriodId: '2030-04' }, saved), true);
+  assert.equal(linkNeedsOpenMonth({ annualCostId: 'c1', dueDate: '2030-03-09' }, { ...saved, budgetInPeriodId: undefined, dueDate: '2030-03-01' }), false, 'default month same');
+  assert.equal(linkNeedsOpenMonth(saved, null), true, 'new item');
+  assert.equal(linkNeedsOpenMonth({ ...saved, annualCostId: undefined }, saved), false, 'unlinked');
+});
+test('BUDG-45 offersForDraft: any line carrying the annual cost covers the item', () => {
+  const it = { id: 'z', title: 'Z', dueDate: '2030-03-01', estimateMinor: 100, annualCostId: 'c9' } as YearItemBudg45;
+  assert.deepEqual(offersBudg45('2030-03', { status: 'DRAFT' }, [it], [{ id: 'year_other', annualCostId: 'c9' }], []), []);
+  assert.deepEqual(offersBudg45('2030-03', { status: 'DRAFT' }, [it], [{ id: 'year_other' }], []).map((i) => i.id), ['z']);
+});
