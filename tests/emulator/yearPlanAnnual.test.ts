@@ -9,7 +9,7 @@ import { resolveFirebaseTarget } from '../../lib/firebaseEmulator';
 import { emulatorPorts } from '../../lib/emulatorPorts';
 import { createPeriodDocIfAbsent } from '../../lib/repo/periodCreateCore';
 import { createPeriodWithAnnualCosts, createYearItem, includeYearItem, type YearCtx } from '../../lib/repo/yearPlanCore';
-import { offersForDraft, type YearItem, type YearItemInput } from '../../lib/rules/yearPlan';
+import { budgetMonthMode, offersForDraft, type YearItem, type YearItemInput } from '../../lib/rules/yearPlan';
 
 const target = resolveFirebaseTarget({ useEmulators: '1', projectId: 'demo-budgeta', host: '127.0.0.1', authPort: String(emulatorPorts().auth), firestorePort: String(emulatorPorts().firestore) });
 if (!target.useEmulators) throw new Error('emulator target required');
@@ -23,7 +23,8 @@ const lines = async (pid: string, sub = 'planItems') => (await getDocs(collectio
 const get = async (...p: string[]) => (await getDoc(doc(db, 'users', uid, ...p))).data() as any;
 const linked = (over: Partial<YearItemInput> & { annualCostId?: string } = {}): YearItemInput => ({
   title: 'Passport renewal',
-  dueDate: '2041-05-14',
+  // BUDG-46: due date follows the Budget-in month unless the test gives one (an override needs an explicit dueDate).
+  dueDate: over.dueDate ?? (over.budgetInPeriodId ? `${over.budgetInPeriodId}-15` : '2041-05-14'),
   budgetInPeriodId: '2041-03',
   estimateMinor: 15050,
   group: 'NEED',
@@ -32,10 +33,18 @@ const linked = (over: Partial<YearItemInput> & { annualCostId?: string } = {}): 
   sourceExpenseItemId: 'exp-passport',
   ...over,
 });
-/** Same item doc, id chosen by the test (so months can be unique per test). */
-async function item(over: Partial<YearItemInput> = {}) {
-  const id = await createYearItem(c, linked(over));
+/**
+ * BUDG-46: createYearItem refuses an override, so an item whose Budget-in month differs from its due month is made
+ * the way an old release stored it: created derived, then the legacy fields written directly (revision stays 1).
+ */
+async function createLegacy(input: YearItemInput, ctx: YearCtx = c) {
+  if (budgetMonthMode(input) !== 'OVERRIDE') return createYearItem(ctx, input);
+  const id = await createYearItem(ctx, { ...input, budgetInPeriodId: undefined, dueDate: `${input.budgetInPeriodId}-15` });
+  await updateDoc(doc(db, 'users', uid, 'yearItems', id), { dueDate: input.dueDate, budgetInPeriodId: input.budgetInPeriodId });
   return id;
+}
+async function item(over: Partial<YearItemInput> = {}) {
+  return createLegacy(linked(over));
 }
 
 before(async () => {
@@ -55,7 +64,7 @@ after(async () => {
 test('activation writes one linked line in the Budget-in month only; the due month is untouched', async () => {
   const due = '2041-05';
   await createPeriodDocIfAbsent(db, uid, due, due, due);
-  const id = await item({ budgetInPeriodId: '2041-03' });
+  const id = await item({ budgetInPeriodId: '2041-03', dueDate: '2041-05-14' }); // legacy override: due May, budgeted in March
   const res = await createPeriodWithAnnualCosts(c, '2041-03', 'March 2041');
   assert.deepEqual([res.created, res.added], [true, 1]);
   const line = await get('periods', '2041-03', 'planItems', `year_${id}`);
@@ -122,7 +131,7 @@ test('pre-added lines (year_ or exp_) are skipped: no duplicate and no decision'
   assert.deepEqual(offersForDraft(pid, { status: 'DRAFT' }, rows, [{ id: 'exp_exp-pre-b' }], []), []);
 });
 
-test('paused, done, cancelled, no-estimate, unlinked and other-month items are skipped; old-shape items unchanged', async () => {
+test('paused, done, cancelled, no-estimate and other-month items are skipped; an unlinked item with an estimate is now included (BUDG-46 AC-5, was skipped)', async () => {
   const pid = '2041-09';
   const ok = await item({ budgetInPeriodId: pid, title: 'Only me', annualCostId: 'exp-only', sourceExpenseItemId: 'exp-only' });
   for (const status of ['PAUSED', 'DONE', 'CANCELLED'] as const) {
@@ -132,10 +141,12 @@ test('paused, done, cancelled, no-estimate, unlinked and other-month items are s
   const oldShape = await item({ budgetInPeriodId: pid, title: 'Old shape', annualCostId: undefined, sourceExpenseItemId: 'exp-water' });
   await item({ budgetInPeriodId: '2041-10', title: 'Other month', annualCostId: 'exp-other' });
   const res = await createPeriodWithAnnualCosts(c, pid, 'September 2041');
-  assert.deepEqual([res.created, res.added], [true, 1]);
-  assert.deepEqual(await lines(pid), [`year_${ok}`]);
+  // BUDG-46 flipped this: the old-shape item (estimate, no annualCostId) used to be skipped; it now gets its planned line too.
+  assert.deepEqual([res.created, res.added], [true, 2]);
+  assert.deepEqual(await lines(pid), [`year_${ok}`, `year_${oldShape}`].sort());
+  assert.equal((await get('periods', pid, 'planItems', `year_${oldShape}`)).annualCostId, undefined, 'unlinked line carries no annualCostId');
   assert.equal((await get('yearItems', oldShape)).annualCostId, undefined);
-  assert.deepEqual((await get('yearItems', oldShape)).linkedPeriodIds, []);
+  assert.deepEqual((await get('yearItems', oldShape)).linkedPeriodIds, [pid]);
   assert.equal((await getDoc(doc(db, 'users', uid, 'periods', '2041-10'))).exists(), false, 'other month not created');
 });
 
@@ -163,8 +174,8 @@ test('an unusable funding account does not fail activation: line without account
 test('workspace scope is stamped and a legacy item is not activated in a workspace', async () => {
   const pid = '2042-01';
   const cw: YearCtx = { ...c, workspaceId: `ws45${T}` };
-  const own = await createYearItem(cw, linked({ budgetInPeriodId: pid, title: 'WS item', annualCostId: 'exp-ws', sourceExpenseItemId: 'exp-ws' }));
-  const legacy = await createYearItem(c, linked({ budgetInPeriodId: pid, title: 'Legacy item', annualCostId: 'exp-legacy', sourceExpenseItemId: 'exp-legacy' }));
+  const own = await createLegacy(linked({ budgetInPeriodId: pid, title: 'WS item', annualCostId: 'exp-ws', sourceExpenseItemId: 'exp-ws' }), cw);
+  const legacy = await createLegacy(linked({ budgetInPeriodId: pid, title: 'Legacy item', annualCostId: 'exp-legacy', sourceExpenseItemId: 'exp-legacy' }));
   const res = await createPeriodWithAnnualCosts(cw, pid, 'January 2042', { workspaceId: cw.workspaceId! });
   assert.equal(res.added, 1);
   assert.equal((await get('periods', pid)).workspaceId, cw.workspaceId);
@@ -340,4 +351,94 @@ test('remove frees the guard; a line with spending is not removed', async () => 
   assert.deepEqual(await guardIds(pid), []);
   assert.equal((await addIn(pid, b)).created, true);
   assert.equal((await lines(pid, 'allocations')).length, 0, 'no allocation without a line');
+});
+
+// ---- BUDG-46 AC-5: the month's Year Plan items with an estimate land once in a NEW draft ----
+const Y = (n: number) => 2060 + n; // one year per test: months never collide with the BUDG-45 tests above
+const plain = (over: Partial<YearItemInput>): YearItemInput => ({ title: 'Plain', dueDate: '2060-03-12', estimateMinor: 12345, group: 'WANT', ...over });
+
+test('BUDG-46 AC-5 a new month adds linked and unlinked estimate items once as planned lines; amounts exact; reminders, PAUSED/DONE and other months excluded', async () => {
+  const pid = `${Y(1)}-03`;
+  const linkedId = await item({ budgetInPeriodId: pid, dueDate: `${pid}-20`, title: 'Linked one', ...COST('a5l'), estimateMinor: 10001 });
+  const unl = await createYearItem(c, plain({ title: 'Birthday gift', dueDate: `${pid}-12`, estimateMinor: 12345 }));
+  const unl2 = await createYearItem(c, plain({ title: 'Cents', dueDate: `${pid}-02`, estimateMinor: 1 }));
+  const reminder = await createYearItem(c, plain({ title: 'Reminder only', dueDate: `${pid}-05`, estimateMinor: undefined }));
+  const paused = await createYearItem(c, plain({ title: 'Paused', dueDate: `${pid}-06`, status: 'PAUSED' }));
+  const done = await createYearItem(c, plain({ title: 'Done', dueDate: `${pid}-07`, status: 'DONE' }));
+  const other = await createYearItem(c, plain({ title: 'Other month', dueDate: `${Y(1)}-04-01` }));
+  const prev = await createYearItem(c, plain({ title: 'Previous month', dueDate: `${Y(1)}-02-28` }));
+  const res = await createPeriodWithAnnualCosts(c, pid, 'March');
+  assert.deepEqual([res.created, res.added, res.overCap], [true, 3, 0]);
+  assert.deepEqual(await lines(pid), [linkedId, unl, unl2].map((i) => `year_${i}`).sort());
+  const l = await get('periods', pid, 'planItems', `year_${unl}`);
+  assert.deepEqual([l.amount, l.name, l.group, l.sourceType, l.sourceId, l.periodId, l.annualCostId], [123.45, 'Birthday gift', 'WANT', 'YEAR_ITEM', unl, pid, undefined]);
+  assert.equal((await get('periods', pid, 'planItems', `year_${unl2}`)).amount, 0.01, 'one minor unit is exact');
+  assert.equal((await get('periods', pid, 'planItems', `year_${linkedId}`)).amount, 100.01);
+  assert.equal((await get('periods', pid, 'planItems', `year_${linkedId}`)).annualCostId, `g-a5l-${T}`);
+  for (const id of [unl, unl2, linkedId]) {
+    const dec = await get('periods', pid, 'yearDecisions', id);
+    assert.deepEqual([dec.decision, dec.by], ['INCLUDED', 'ACTIVATION']);
+    assert.deepEqual((await get('yearItems', id)).linkedPeriodIds, [pid]);
+  }
+  for (const id of [reminder, paused, done, other, prev]) assert.deepEqual((await get('yearItems', id)).linkedPeriodIds, [], 'not linked');
+  assert.deepEqual(await lines(pid, 'transactions'), [], 'planned lines only, never an actual');
+  assert.deepEqual(await guardIds(pid), [`g-a5l-${T}`], 'only linked items take the BUDG-45 guard');
+  assert.equal((await getDoc(doc(db, 'users', uid, 'periods', `${Y(1)}-02`))).exists(), false, 'previous month not created (no catch-up)');
+  assert.equal((await getDoc(doc(db, 'users', uid, 'periods', `${Y(1)}-04`))).exists(), false);
+});
+
+test('BUDG-46 AC-5 retries: x2 sequential and x3 concurrent give one line and one decision per item; explicit Add afterwards returns created:false', async () => {
+  const pid = `${Y(2)}-05`;
+  const a = await createYearItem(c, plain({ title: 'Retry A', dueDate: `${pid}-10` }));
+  const b = await createYearItem(c, plain({ title: 'Retry B', dueDate: `${pid}-11`, estimateMinor: 500 }));
+  const runs = await Promise.all([1, 2, 3].map(() => createPeriodWithAnnualCosts(c, pid, 'May')));
+  assert.equal(runs.filter((r) => r.created).length, 1);
+  assert.equal(runs.reduce((n, r) => n + r.added, 0), 2);
+  const again = await createPeriodWithAnnualCosts(c, pid, 'May');
+  assert.deepEqual([again.created, again.added], [false, 0]);
+  assert.deepEqual(await lines(pid), [a, b].map((i) => `year_${i}`).sort());
+  assert.deepEqual(await lines(pid, 'yearDecisions'), [a, b].sort());
+  const add = await addIn(pid, a);
+  assert.equal(add.created, false, 'Add after activation is a no-op');
+  assert.deepEqual((await get('yearItems', a)).linkedPeriodIds, [pid], 'linkedPeriodIds not duplicated');
+  assert.equal((await lines(pid)).length, 2);
+});
+
+test('BUDG-46 AC-5 existing DRAFT and DECIDED months are untouched; the items stay offered or skipped by the closed rule', async () => {
+  const draft = `${Y(3)}-06`;
+  const closed = `${Y(3)}-07`;
+  await mkPeriod(draft);
+  await mkPeriod(closed);
+  await updateDoc(doc(db, 'users', uid, 'periods', closed), { status: 'DECIDED' });
+  const d = await createYearItem(c, plain({ title: 'In draft', dueDate: `${draft}-10` }));
+  const k = await createYearItem(c, plain({ title: 'In closed', dueDate: `${closed}-10` }));
+  const snapshot = async (pid: string) => JSON.stringify([await get('periods', pid), await lines(pid), await lines(pid, 'yearDecisions')]);
+  const before = [await snapshot(draft), await snapshot(closed)];
+  const r1 = await createPeriodWithAnnualCosts(c, draft, 'June');
+  const r2 = await createPeriodWithAnnualCosts(c, closed, 'July');
+  assert.deepEqual([r1.created, r1.added, r2.created, r2.status, r2.added], [false, 0, false, 'DECIDED', 0]);
+  assert.deepEqual([await snapshot(draft), await snapshot(closed)], before);
+  assert.deepEqual((await get('yearItems', d)).linkedPeriodIds, []);
+  assert.deepEqual((await get('yearItems', k)).linkedPeriodIds, []);
+  assert.equal((await addIn(draft, d)).created, true, 'explicit Add still works in an existing DRAFT');
+});
+
+test('BUDG-46 AC-5 a legacy override item lands in its Budget-in month, not its due month; the due month gets nothing', async () => {
+  const budgetIn = `${Y(4)}-02`;
+  const due = `${Y(4)}-03`;
+  const id = await createLegacy(plain({ title: 'Override', dueDate: `${due}-15`, budgetInPeriodId: budgetIn }));
+  const res = await createPeriodWithAnnualCosts(c, due, 'Due month');
+  assert.deepEqual([res.created, res.added], [true, 0], 'the due month does not get it');
+  const res2 = await createPeriodWithAnnualCosts(c, budgetIn, 'Budget-in month');
+  assert.deepEqual([res2.created, res2.added], [true, 1]);
+  assert.deepEqual(await lines(budgetIn), [`year_${id}`]);
+  assert.deepEqual(await lines(due), []);
+});
+
+test('BUDG-46 AC-5 the cap of 50 is reported, not silent (overCap)', async () => {
+  const pid = `${Y(5)}-08`;
+  for (let i = 0; i < 52; i += 1) await createYearItem(c, plain({ title: `Cap ${i}`, dueDate: `${pid}-${String((i % 28) + 1).padStart(2, '0')}`, estimateMinor: 100 + i }));
+  const res = await createPeriodWithAnnualCosts(c, pid, 'Aug');
+  assert.deepEqual([res.created, res.added, res.overCap], [true, 50, 2]);
+  assert.equal((await lines(pid)).length, 50);
 });

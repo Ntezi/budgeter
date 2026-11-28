@@ -27,7 +27,11 @@ import { accountIneligibility, isSafeId, linkedLineIdForExpense } from '../rules
 import { blankPeriodDoc, createPeriodDocIfAbsent, type PeriodCreateOptions, type PeriodCreateResult } from './periodCreateCore';
 import {
   activationCandidates,
+  activationOverflow,
   budgetInOf,
+  budgetMonthMode,
+  budgetMonthProblems,
+  isMonthId,
   editPreview,
   hasEstimate,
   statusOf,
@@ -83,6 +87,9 @@ export function monthCtx(c: YearCtx, periodId: string): Ctx {
 }
 const decisionRef = (m: Ctx, itemId: string) => doc(m.firestore, 'users', m.userId, 'periods', m.periodDocId, 'yearDecisions', itemId);
 
+/** The legacy override of an input, or undefined when the item is derived (budget month = due month). */
+const overrideOf = (i: Pick<YearItemInput, 'budgetInPeriodId' | 'dueDate'>) => (budgetMonthMode(i) === 'OVERRIDE' ? i.budgetInPeriodId : undefined);
+
 /** Normalised fields for a write: optional fields cleared with deleteField on update. */
 function itemFields(input: YearItemInput, forUpdate: boolean) {
   const opt = (v: unknown) => (v === undefined || v === '' ? (forUpdate ? deleteField() : undefined) : v);
@@ -90,7 +97,8 @@ function itemFields(input: YearItemInput, forUpdate: boolean) {
     title: input.title.trim(),
     kind: input.kind ?? (input.estimateMinor ? 'EXPENSE' : 'EVENT'),
     dueDate: input.dueDate,
-    budgetInPeriodId: input.budgetInPeriodId || input.dueDate.slice(0, 7),
+    // BUDG-46: derived items store no budgetInPeriodId; only a kept legacy override is written.
+    budgetInPeriodId: opt(overrideOf(input)),
     estimateMinor: opt(input.estimateMinor),
     group: opt(input.group),
     sourceExpenseItemId: opt(input.sourceExpenseItemId),
@@ -103,14 +111,17 @@ function itemFields(input: YearItemInput, forUpdate: boolean) {
   return out;
 }
 
-function assertValid(input: YearItemInput) {
-  const errors = validateYearItem(input);
+function assertValid(input: YearItemInput, saved?: YearItem | null, planYear?: number, withMonthRules = true) {
+  const errors = [...validateYearItem(input), ...(withMonthRules ? budgetMonthProblems(input, saved, planYear) : [])];
   if (errors.length) throw new YearPlanError('INVALID', errors.join(' '));
 }
 
-/** Creates a dated item (random stable id). Writes users/{owner}/yearItems only. */
-export async function createYearItem(c: YearCtx, input: YearItemInput) {
-  assertValid(input);
+/**
+ * Creates a dated item (random stable id). Writes users/{owner}/yearItems only. BUDG-46: no override on
+ * create (INVALID), and with opts.planYear the due date must lie inside that year.
+ */
+export async function createYearItem(c: YearCtx, input: YearItemInput, opts?: { planYear?: number }) {
+  assertValid(input, null, opts?.planYear);
   const ref = doc(itemsCol(c));
   await runTransaction(c.firestore, async (tx) => {
     tx.set(ref, {
@@ -143,14 +154,16 @@ export async function linkedLinesOf(c: YearCtx, item: YearItem & { id: string })
 
 /** Preview of an edit (AC-6). Nothing is written. */
 export async function previewYearItemEdit(c: YearCtx, itemId: string, input: YearItemInput): Promise<PreviewRow[]> {
-  assertValid(input);
+  assertValid(input, undefined, undefined, false);
   const snap = await getDoc(itemRef(c, itemId));
   if (!snap.exists()) throw new YearPlanError('NO_ITEM', 'Year item not found.');
   const item = { id: itemId, ...(snap.data() as YearItem) };
+  assertValid(input, item);
   const lines = await linkedLinesOf(c, item);
   const status: Record<string, string | undefined> = {};
   lines.forEach((l) => (status[l.periodId] = l.periodStatus));
-  return editPreview({ ...item, ...input, title: input.title }, lines, status);
+  // budgetInPeriodId is set explicitly: a cleared override must not survive the spread.
+  return editPreview({ ...item, ...input, budgetInPeriodId: overrideOf(input), title: input.title }, lines, status);
 }
 
 /**
@@ -165,7 +178,7 @@ export async function applyYearItemEdit(
   input: YearItemInput,
   opts: { expectedRevision: number; applyToDrafts: boolean }
 ) {
-  assertValid(input);
+  assertValid(input, undefined, undefined, false); // basic shape here; the budget-month rules run against the saved doc below
   if (!isSafeId(itemId)) throw new YearPlanError('INVALID', 'Invalid item id.');
   return runTransaction(c.firestore, async (tx) => {
     const ref = itemRef(c, itemId);
@@ -174,7 +187,8 @@ export async function applyYearItemEdit(
     const item = snap.data() as YearItem;
     const revision = Number(item.revision ?? 0);
     if (revision !== opts.expectedRevision) throw new YearPlanError('STALE', 'This item changed meanwhile. Reopen it and try again.');
-    const next: YearItem = { ...item, ...input };
+    assertValid(input, item); // BUDG-46: override rules against the saved doc
+    const next: YearItem = { ...item, ...input, budgetInPeriodId: overrideOf(input) };
     const updates: { m: Ctx; lineId: string; hasAlloc: boolean }[] = [];
     const locked: string[] = [];
     if (opts.applyToDrafts && statusOf(next) === 'ACTIVE' && hasEstimate(next)) {
@@ -357,33 +371,89 @@ export async function removeYearLine(c: YearCtx, periodId: string, itemId: strin
   });
 }
 
-/** Annual outline text for a calendar year (users/{owner}/yearOutline/{YYYY}). */
-export async function saveYearOutline(c: YearCtx, year: number, notes: string) {
+const MAX_OUTLINE = 2000;
+const outlineStale = (what: string) => new YearPlanError('STALE', `This ${what} changed somewhere else. Reload to see it; your text is still here.`);
+
+/**
+ * Annual outline text for a calendar year (users/{owner}/yearOutline/{YYYY}). BUDG-46: with
+ * expectedRevision (missing revision = 0) a mismatch throws STALE and writes nothing; every save
+ * bumps revision. Without it the save is blind, as before. Returns the new revision.
+ */
+export async function saveYearOutline(c: YearCtx, year: number, notes: string, expectedRevision?: number) {
   if (!Number.isInteger(year) || year < 2000 || year > 2100) throw new YearPlanError('INVALID', 'Invalid year.');
-  const text = String(notes ?? '').slice(0, 2000);
-  await runTransaction(c.firestore, async (tx) => {
-    tx.set(doc(c.firestore, 'users', c.userId, 'yearOutline', String(year)), { notes: text, ...ws(c), updatedAt: serverTimestamp() }, { merge: true });
+  const text = String(notes ?? '').slice(0, MAX_OUTLINE);
+  return runTransaction(c.firestore, async (tx) => {
+    const ref = doc(c.firestore, 'users', c.userId, 'yearOutline', String(year));
+    const snap = await tx.get(ref);
+    const revision = Number(snap.data()?.revision ?? 0);
+    if (expectedRevision !== undefined && revision !== expectedRevision) throw outlineStale('outline');
+    tx.set(ref, { notes: text, revision: revision + 1, ...ws(c), updatedAt: serverTimestamp() }, { merge: true });
+    return { revision: revision + 1 };
   });
 }
 
+/** Monthly outline doc: users/{owner}/monthOutlines/{periodDocId} (workspace-scoped id, so goals never cross workspaces). */
+const monthOutlineRef = (c: YearCtx, periodId: string) => doc(c.firestore, 'users', c.userId, 'monthOutlines', monthCtx(c, periodId).periodDocId);
+const sameScope = (c: YearCtx, data: { workspaceId?: string } | undefined) => String(data?.workspaceId || '') === String(c.workspaceId || '');
+export type MonthOutline = { notes: string; revision: number };
+/** Reads one doc's data into an outline (absent = empty, revision 0). */
+export const outlineOf = (data: { notes?: unknown; revision?: unknown; periodId?: string; workspaceId?: string } | undefined): MonthOutline => ({ notes: String(data?.notes ?? ''), revision: Number(data?.revision ?? 0) });
+
 /**
- * Month activation with annual costs (BUDG-45). Creates the DRAFT month once and, in the same
- * transaction, one year_{itemId} line for each ACTIVE year item linked to an annual cost
- * (annualCostId) whose Budget-in month is this one. A month that already exists (DRAFT or
- * DECIDED) is returned untouched: nothing is written, so retry, double tap and concurrent
- * starts give one line (the period is the guard). Pre-added (year_ or exp_ line), decided and
- * paused items are skipped. Never writes a transaction, never touches another month.
+ * Saves the goals text of one month (BUDG-46). One transaction with expectedRevision (missing = 0): a
+ * mismatch throws STALE and the stored text is untouched. Never creates a period. Max 2000 characters.
+ */
+export async function saveMonthOutline(c: YearCtx, periodId: string, notes: string, expectedRevision: number) {
+  if (!isMonthId(periodId)) throw new YearPlanError('INVALID', 'Invalid month.');
+  const text = String(notes ?? '');
+  if (text.length > MAX_OUTLINE) throw new YearPlanError('INVALID', `Goals are limited to ${MAX_OUTLINE} characters.`);
+  if (!Number.isInteger(expectedRevision) || expectedRevision < 0) throw new YearPlanError('INVALID', 'Invalid revision.');
+  const ref = monthOutlineRef(c, periodId);
+  return runTransaction(c.firestore, async (tx) => {
+    const snap = await tx.get(ref);
+    if (snap.exists() && !sameScope(c, snap.data() as { workspaceId?: string })) throw new YearPlanError('INVALID', 'Invalid month.');
+    const revision = Number(snap.data()?.revision ?? 0);
+    if (revision !== expectedRevision) throw outlineStale("month's goals");
+    tx.set(ref, { year: Number(periodId.slice(0, 4)), periodId, notes: text, revision: revision + 1, ...ws(c), updatedAt: serverTimestamp() });
+    return { revision: revision + 1 };
+  });
+}
+
+/** Month outlines of a year in this scope, keyed by month id ('YYYY-MM'); months without a doc are absent. */
+export async function listMonthOutlines(c: YearCtx, year: number): Promise<Record<string, MonthOutline>> {
+  const snap = await getDocs(query(collection(c.firestore, 'users', c.userId, 'monthOutlines'), where('year', '==', year)));
+  const out: Record<string, MonthOutline> = {};
+  for (const d of snap.docs) {
+    const data = d.data() as { periodId?: string; workspaceId?: string };
+    if (sameScope(c, data) && isMonthId(String(data.periodId || ''))) out[String(data.periodId)] = outlineOf(data);
+  }
+  return out;
+}
+/** Scope test for the app-side watchers (same rule as the core readers). */
+export const outlineInScope = (workspaceId: string | null | undefined, data: { workspaceId?: string } | undefined) => sameScope({ workspaceId } as YearCtx, data);
+
+/**
+ * Month activation with year items (BUDG-45, widened by BUDG-46). Creates the DRAFT month once and, in
+ * the same transaction, one year_{itemId} plan line (planned, never an actual) for each ACTIVE year item
+ * with an estimate whose Budget-in month is this one, linked to an annual cost or not. Reminders (no
+ * estimate) are excluded. A month that already exists (DRAFT or DECIDED) is returned untouched: nothing
+ * is written, so retry, double tap and concurrent starts give one line (the period is the guard).
+ * Linked items keep the BUDG-45 guard (one line per annual cost and month, first by createdAt wins);
+ * unlinked items are deduped by year_{itemId} and the decision doc. Pre-added (year_ or exp_ line),
+ * decided and paused items are skipped. Never writes a transaction, never touches another month.
+ * overCap = matching items beyond the cap of 50 that got no line (they stay offered through Add).
  */
 export async function createPeriodWithAnnualCosts(
   c: YearCtx,
   periodId: string,
   title: string,
   options?: PeriodCreateOptions
-): Promise<PeriodCreateResult & { added: number }> {
+): Promise<PeriodCreateResult & { added: number; overCap: number }> {
   if (!c.userId) throw new Error('createPeriodIfAbsent: missing workspace');
   if (!/^[A-Za-z0-9_-]+$/.test(periodId)) throw new Error(`createPeriodIfAbsent: invalid period id "${periodId}"`);
   const m = monthCtx(c, periodId);
-  const plain = async () => ({ ...(await createPeriodDocIfAbsent(c.firestore, c.userId, m.periodDocId, periodId, title, options)), added: 0 });
+  let overCap = 0;
+  const plain = async () => ({ ...(await createPeriodDocIfAbsent(c.firestore, c.userId, m.periodDocId, periodId, title, options)), added: 0, overCap });
   let candidates: (YearItem & { id: string })[] = [];
   try {
     const snap = await getDocs(itemsCol(c));
@@ -391,6 +461,7 @@ export async function createPeriodWithAnnualCosts(
       .map((d) => ({ ...(d.data() as YearItem), id: d.id }))
       .filter((row) => (c.workspaceId ? String((row as { workspaceId?: string }).workspaceId || '') === c.workspaceId : true));
     candidates = activationCandidates(periodId, rows) as (YearItem & { id: string })[];
+    overCap = activationOverflow(periodId, rows);
     // Orphan lines under a missing period are pre-existing lines we cannot match by id (old "Add to month"
     // lines have a random id): create the month, add no annual lines; the items stay offered for an explicit Add.
     if (candidates.length) {
@@ -406,12 +477,12 @@ export async function createPeriodWithAnnualCosts(
   return runTransaction(c.firestore, async (tx) => {
     // All reads first, then all writes.
     const period = await tx.get(periodRef);
-    if (period.exists()) return { created: false, status: period.data()?.status === 'DECIDED' ? 'DECIDED' : 'DRAFT', added: 0 } as PeriodCreateResult & { added: number };
+    if (period.exists()) return { created: false, status: period.data()?.status === 'DECIDED' ? 'DECIDED' : 'DRAFT', added: 0, overCap } as PeriodCreateResult & { added: number; overCap: number };
     const reads = [];
     for (const cand of candidates) {
       const itemSnap = await tx.get(itemRef(c, cand.id));
       const yearLine = await tx.get(lineRef(m, yearLineId(cand.id)));
-      const expLine = await tx.get(lineRef(m, linkedLineIdForExpense(cand.annualCostId!)));
+      const expLine = isSafeId(cand.annualCostId) ? await tx.get(lineRef(m, linkedLineIdForExpense(cand.annualCostId))) : null; // unlinked: no exp_ line to collide with
       const decision = await tx.get(decisionRef(m, cand.id));
       const fundingId = isSafeId(itemSnap.data()?.fundingAccountId) ? String(itemSnap.data()?.fundingAccountId) : '';
       const account = fundingId ? await tx.get(doc(c.firestore, 'users', c.userId, 'accounts', fundingId)) : null;
@@ -421,9 +492,9 @@ export async function createPeriodWithAnnualCosts(
     const millis = (v: unknown) => (v && typeof (v as { toMillis?: () => number }).toMillis === 'function' ? (v as { toMillis: () => number }).toMillis() : Number.MAX_SAFE_INTEGER);
     const eligible = reads
       .filter((r) => {
-        if (!r.itemSnap.exists() || r.yearLine.exists() || r.expLine.exists() || r.decision.exists()) return false;
+        if (!r.itemSnap.exists() || r.yearLine.exists() || r.expLine?.exists() || r.decision.exists()) return false;
         const item = r.itemSnap.data() as YearItem;
-        if (statusOf(item) !== 'ACTIVE' || !hasEstimate(item) || budgetInOf(item) !== periodId || !isSafeId(item.annualCostId)) return false;
+        if (statusOf(item) !== 'ACTIVE' || !hasEstimate(item) || budgetInOf(item) !== periodId) return false;
         return !(c.workspaceId && String((item as { workspaceId?: string }).workspaceId || '') !== c.workspaceId);
       })
       .sort(
@@ -433,16 +504,18 @@ export async function createPeriodWithAnnualCosts(
       );
     const guards = new Map<string, boolean>(); // annualCostId -> taken
     for (const r of eligible) {
-      const cost = String((r.itemSnap.data() as YearItem).annualCostId);
-      if (!guards.has(cost)) guards.set(cost, (await readGuard(tx, m, cost)).taken);
+      const cost = String((r.itemSnap.data() as YearItem).annualCostId || '');
+      if (cost && isSafeId(cost) && !guards.has(cost)) guards.set(cost, (await readGuard(tx, m, cost)).taken);
     }
     tx.set(periodRef, { ...blankPeriodDoc(periodId, title, options), createdAt: serverTimestamp() });
     let added = 0;
     for (const r of eligible) {
       const item = r.itemSnap.data() as YearItem;
-      const cost = String(item.annualCostId);
-      if (guards.get(cost)) continue; // the first eligible item per cost wins; the others get no line and no decision
-      guards.set(cost, true);
+      const cost = isSafeId(item.annualCostId) ? String(item.annualCostId) : ''; // '' = unlinked: no guard
+      if (cost) {
+        if (guards.get(cost)) continue; // the first eligible item per cost wins; the others get no line and no decision
+        guards.set(cost, true);
+      }
       const itemId = r.itemSnap.id;
       const lineId = yearLineId(itemId);
       const usable =
@@ -460,19 +533,19 @@ export async function createPeriodWithAnnualCosts(
         sourceType: 'YEAR_ITEM',
         sourceId: itemId,
         sourceRevision: Number(item.revision ?? 0),
-        annualCostId: cost,
+        ...(cost ? { annualCostId: cost } : {}),
         ...(usable ? { plannedAccountId: usable, accountChoice: 'DEFAULT' } : {}),
         ...(r.fundingId ? { suggestedAccountId: r.fundingId } : {}),
         periodId,
         ...ws(c),
         createdAt: serverTimestamp(),
       });
-      writeGuard(tx, m, cost, { lineId, sourceType: 'YEAR_ITEM', sourceId: itemId });
+      if (cost) writeGuard(tx, m, cost, { lineId, sourceType: 'YEAR_ITEM', sourceId: itemId });
       if (usable) await writeLineAllocation(tx, m, lineId, { name, amount, tag: planGroupToTag(group as Parameters<typeof planGroupToTag>[0]) }, usable);
       tx.set(decisionRef(m, itemId), { decision: 'INCLUDED', by: 'ACTIVATION', at: serverTimestamp(), periodId, ...ws(c) });
       tx.update(itemRef(c, itemId), { linkedPeriodIds: arrayUnion(periodId), updatedAt: serverTimestamp() });
       added += 1;
     }
-    return { created: true, status: 'DRAFT', added } as PeriodCreateResult & { added: number };
+    return { created: true, status: 'DRAFT', added, overCap } as PeriodCreateResult & { added: number; overCap: number };
   });
 }

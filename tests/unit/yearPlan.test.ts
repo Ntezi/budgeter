@@ -91,7 +91,7 @@ test('AC-1 upcoming window and month grouping', () => {
 });
 
 // BUDG-45
-import { ACTIVATION_CAP, activationCandidates, offersForDraft as offersBudg45, suggestAnnualCosts, validateYearItem as validateBudg45, type YearItem as YearItemBudg45 } from '../../lib/rules/yearPlan';
+import { ACTIVATION_CAP, activationCandidates, activationOverflow, budgetMonthMode, budgetMonthProblems, closedMonthLinkedError, closedMonthUnlinkedNote, linkNeedsOpenMonth, overrideFits, yearBounds, offersForDraft as offersBudg45, suggestAnnualCosts, validateYearItem as validateBudg45, type YearItem as YearItemBudg45 } from '../../lib/rules/yearPlan';
 
 const linkedItem = (over: Partial<YearItemBudg45> = {}): YearItemBudg45 => ({ id: 'y1', title: 'Passport', dueDate: '2033-05-14', budgetInPeriodId: '2033-03', estimateMinor: 12000, annualCostId: 'exp-passport', ...over });
 
@@ -102,7 +102,7 @@ test('BUDG-45 validation: annualCostId must be a safe id; PAUSED is a status', (
   assert.deepEqual(validateBudg45(base), [], 'old docs without the field stay valid');
 });
 
-test('BUDG-45 activationCandidates: linked, ACTIVE, estimate, budgeted in the month; capped', () => {
+test('BUDG-46 (was BUDG-45) activationCandidates: unlinked items with an estimate now count; reminders, PAUSED/DONE, other months do not; capped', () => {
   const pid = '2033-03';
   const items = [
     linkedItem({ id: 'ok' }),
@@ -114,9 +114,12 @@ test('BUDG-45 activationCandidates: linked, ACTIVE, estimate, budgeted in the mo
     linkedItem({ id: 'due', budgetInPeriodId: undefined, dueDate: '2033-03-20' }),
     linkedItem({ id: 'bad id', }),
   ];
-  assert.deepEqual(activationCandidates(pid, items).map((i) => i.id), ['ok', 'due']);
+  // BUDG-46 AC-5 flipped this: 'unlinked' (estimate, no annualCostId) is now a candidate; 'noest' (reminder) still is not.
+  assert.deepEqual(activationCandidates(pid, items).map((i) => i.id), ['ok', 'unlinked', 'due']);
   const many = Array.from({ length: ACTIVATION_CAP + 5 }, (_, i) => linkedItem({ id: `m${i}` }));
   assert.equal(activationCandidates(pid, many).length, ACTIVATION_CAP);
+  assert.equal(activationOverflow(pid, many), 5, 'R4: the items over the cap are counted, not silent');
+  assert.equal(activationOverflow(pid, items), 0);
 });
 
 test('BUDG-45 offersForDraft hides a linked item whose exp_ line is already in the month; unlinked unchanged', () => {
@@ -158,4 +161,48 @@ test('BUDG-45 offersForDraft: any line carrying the annual cost covers the item'
   const it = { id: 'z', title: 'Z', dueDate: '2030-03-01', estimateMinor: 100, annualCostId: 'c9' } as YearItemBudg45;
   assert.deepEqual(offersBudg45('2030-03', { status: 'DRAFT' }, [it], [{ id: 'year_other', annualCostId: 'c9' }], []), []);
   assert.deepEqual(offersBudg45('2030-03', { status: 'DRAFT' }, [it], [{ id: 'year_other' }], []).map((i) => i.id), ['z']);
+});
+
+// BUDG-46 AC-2: derived vs legacy override budget month
+test('BUDG-46 budgetMonthMode: absent or equal = DERIVED, different = OVERRIDE; budgetInOf unchanged', () => {
+  assert.equal(budgetMonthMode({ dueDate: '2034-06-14' }), 'DERIVED');
+  assert.equal(budgetMonthMode({ dueDate: '2034-06-14', budgetInPeriodId: '2034-06' }), 'DERIVED', 'every pre-BUDG-46 doc stores the field; equal counts as derived');
+  assert.equal(budgetMonthMode({ dueDate: '2034-06-14', budgetInPeriodId: '2034-05' }), 'OVERRIDE');
+  assert.equal(budgetMonthMode({ dueDate: '2034-06-14', budgetInPeriodId: 'junk' }), 'DERIVED');
+  assert.equal(budgetInOf({ dueDate: '2034-06-14', budgetInPeriodId: '2034-05' }), '2034-05');
+  assert.equal(budgetInOf({ dueDate: '2034-06-14' }), '2034-06');
+});
+
+test('BUDG-46 overrideFits edges: -6 and +1 fit, -7 and +2 do not (year boundary too)', () => {
+  assert.equal(overrideFits('2034-01', '2034-07-10'), true);
+  assert.equal(overrideFits('2034-08', '2034-07-10'), true);
+  assert.equal(overrideFits('2033-12', '2034-07-10'), false);
+  assert.equal(overrideFits('2034-09', '2034-07-10'), false);
+  assert.equal(overrideFits('2033-12', '2034-01-05'), true, 'one month before January is in the previous year');
+  assert.equal(overrideFits('2034-07', 'not-a-date'), false);
+});
+
+test('BUDG-46 yearBounds and budgetMonthProblems: create has no override and stays in the plan year; edit keeps, clears or refuses', () => {
+  assert.deepEqual(yearBounds(2034), { min: '2034-01-01', max: '2034-12-31' });
+  assert.deepEqual(budgetMonthProblems({ dueDate: '2034-12-31' }, null, 2034), []);
+  assert.deepEqual(budgetMonthProblems({ dueDate: '2034-01-01' }, null, 2034), []);
+  assert.equal(budgetMonthProblems({ dueDate: '2035-01-01' }, null, 2034).length, 1, 'Dec 31 / Jan 1: the next year is another year');
+  assert.equal(budgetMonthProblems({ dueDate: '2033-12-31' }, null, 2034).length, 1);
+  assert.equal(budgetMonthProblems({ dueDate: '2034-06-14', budgetInPeriodId: '2034-05' }, null, 2034).length, 1, 'create with override');
+  const saved = { dueDate: '2034-06-14', budgetInPeriodId: '2034-05' };
+  assert.deepEqual(budgetMonthProblems({ dueDate: '2034-06-20', budgetInPeriodId: '2034-05' }, saved), [], 'override kept on a date edit');
+  assert.deepEqual(budgetMonthProblems({ dueDate: '2034-06-14' }, saved), [], 'Use due month clears it');
+  assert.equal(budgetMonthProblems({ dueDate: '2034-06-14', budgetInPeriodId: '2034-04' }, saved).length, 1, 'a different override is new');
+  assert.equal(budgetMonthProblems({ dueDate: '2035-02-14', budgetInPeriodId: '2034-05' }, saved).length, 1, 'kept override now out of the window: never silent');
+  assert.equal(budgetMonthProblems({ dueDate: '2034-07-14', budgetInPeriodId: '2034-06' }, { dueDate: '2034-06-14', budgetInPeriodId: '2034-06' }).length, 1, 'saved derived-by-equality is not an override to keep');
+});
+
+test('BUDG-46 closed month: linked blocked only when link or month is new/changed; copy', () => {
+  const linkedIn = { annualCostId: 'exp-a', dueDate: '2034-03-10' };
+  assert.equal(linkNeedsOpenMonth(linkedIn, null), true);
+  assert.equal(linkNeedsOpenMonth(linkedIn, linkedIn), false, 'historical linked item stays editable');
+  assert.equal(linkNeedsOpenMonth({ ...linkedIn, dueDate: '2034-04-10' }, linkedIn), true, 'derived month moved by a date edit');
+  assert.equal(linkNeedsOpenMonth({ dueDate: '2034-03-10' }, null), false, 'unlinked is never blocked');
+  assert.equal(closedMonthLinkedError('March 2034'), 'March 2034 is closed. Pick a date in another month.');
+  assert.equal(closedMonthUnlinkedNote('March 2034'), 'March 2034 is closed, so this stays out of its budget.');
 });

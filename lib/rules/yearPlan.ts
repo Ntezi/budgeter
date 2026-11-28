@@ -69,6 +69,53 @@ export function budgetInOf(item: Pick<YearItem, 'budgetInPeriodId' | 'dueDate'>)
   return isMonthId(item.budgetInPeriodId || '') ? item.budgetInPeriodId! : String(item.dueDate || '').slice(0, 7);
 }
 
+/**
+ * BUDG-46 budget month model (no new field). DERIVED: budgetInPeriodId absent or equal to the due month
+ * (every doc saved before BUDG-46 stores it, so "equal" counts as derived). OVERRIDE: set and different
+ * from the due month; kept and shown, never silently rebudgeted. budgetInOf stays the only reader.
+ */
+export type BudgetMonthMode = 'DERIVED' | 'OVERRIDE';
+export function budgetMonthMode(i: Pick<YearItem, 'budgetInPeriodId' | 'dueDate'>): BudgetMonthMode {
+  const due = String(i.dueDate || '').slice(0, 7);
+  return isMonthId(i.budgetInPeriodId || '') && i.budgetInPeriodId !== due ? 'OVERRIDE' : 'DERIVED';
+}
+/** An override is allowed only inside the legacy window: six months before the due month up to one month after. */
+export function overrideFits(budgetInPid: string, dueDate: string): boolean {
+  return budgetInChoices(dueDate).includes(budgetInPid);
+}
+/** Plan-year bounds for the date picker and for new items: 'YYYY-01-01' .. 'YYYY-12-31'. */
+export function yearBounds(year: number): { min: string; max: string } {
+  const y = String(Math.trunc(year)).padStart(4, '0');
+  return { min: `${y}-01-01`, max: `${y}-12-31` };
+}
+/** Copy for a closed (DECIDED) Budget-in month; the month is never shifted. label = "March 2027". */
+export const closedMonthLinkedError = (label: string) => `${label} is closed. Pick a date in another month.`;
+export const closedMonthUnlinkedNote = (label: string) => `${label} is closed, so this stays out of its budget.`;
+
+/**
+ * Checks a create or edit against the budget-month rules. Create (no saved): no override, due date inside
+ * planYear when given. Edit (saved given): no override, the saved override unchanged, or the override
+ * cleared; a new override, or one outside the window, is refused. Returns the problems (empty = valid).
+ */
+export function budgetMonthProblems(
+  input: Pick<YearItem, 'budgetInPeriodId' | 'dueDate'>,
+  saved?: Pick<YearItem, 'budgetInPeriodId' | 'dueDate'> | null,
+  planYear?: number
+): string[] {
+  const out: string[] = [];
+  if (!isDateOnly(input.dueDate)) return out; // reported by validateYearItem
+  if (!saved && planYear !== undefined && String(input.dueDate).slice(0, 4) !== String(Math.trunc(planYear)).padStart(4, '0')) {
+    out.push(`Pick a day in ${planYear}.`);
+  }
+  if (budgetMonthMode(input) === 'OVERRIDE') {
+    const b = input.budgetInPeriodId!;
+    if (!saved) out.push('A new item budgets in its due month.');
+    else if (budgetMonthMode(saved) !== 'OVERRIDE' || saved.budgetInPeriodId !== b) out.push('Budget-in month cannot be set to another month. Use the due month.');
+    else if (!overrideFits(b, input.dueDate)) out.push(`${b} is too far from the new date. Use due month or pick a closer date.`);
+  }
+  return out;
+}
+
 /** Validation at the boundary; returns a list of human-readable problems (empty = valid). */
 export function validateYearItem(input: YearItemInput): string[] {
   const errors: string[] = [];
@@ -114,9 +161,9 @@ export function offersForDraft(pid: string, period: PeriodLike, items: YearItem[
 }
 
 /**
- * Items an activation of month pid writes (BUDG-45): linked to an annual cost, ACTIVE (PAUSED,
- * DONE and CANCELLED are skipped), with an estimate, budgeted in pid; capped. Pure filter: the
- * transaction re-checks each one.
+ * Items an activation of month pid writes (BUDG-45, widened by BUDG-46): ACTIVE (PAUSED, DONE and
+ * CANCELLED are skipped), with an estimate (reminders are not), budgeted in pid, linked to an annual
+ * cost or not; capped. Pure filter: the transaction re-checks each one.
  */
 export const ACTIVATION_CAP = 50;
 export function activationCandidates<T extends YearItem>(pid: string, items: T[]): T[] {
@@ -125,12 +172,16 @@ export function activationCandidates<T extends YearItem>(pid: string, items: T[]
       (item) =>
         item.id &&
         isSafeId(item.id) &&
-        isSafeId(item.annualCostId) &&
         statusOf(item) === 'ACTIVE' &&
         hasEstimate(item) &&
         budgetInOf(item) === pid
     )
     .slice(0, ACTIVATION_CAP);
+}
+/** How many matching items the cap of an activation leaves out (R4: never silent). */
+export function activationOverflow<T extends YearItem>(pid: string, items: T[]): number {
+  const all = items.filter((item) => item.id && isSafeId(item.id) && statusOf(item) === 'ACTIVE' && hasEstimate(item) && budgetInOf(item) === pid).length;
+  return Math.max(0, all - ACTIVATION_CAP);
 }
 
 /**

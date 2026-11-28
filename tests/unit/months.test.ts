@@ -19,12 +19,13 @@ test('AC-2 Dec -> Jan rollover by date math', () => {
   assert.equal(addMonthsToId('2026-12', 1), '2027-01');
 });
 
+// BUDG-46: "blank draft" became "new draft" because a new month now also receives the month's year-plan items.
 test('AC-2 set up January during February (missing past month)', () => {
   const choices = newBudgetChoices(new Date(2027, 1, 10), [{ id: '2026-11', status: 'DECIDED' }, { id: '2026-12', status: 'DECIDED' }]);
   assert.deepEqual(ids(choices), ['2027-01', '2027-02', '2027-03']);
   assert.equal(choices[0].relation, 'PAST');
   assert.equal(choices[0].kind, 'NEW');
-  assert.equal(choiceActionLabel(choices[0]), 'Creates January 2027 · blank draft');
+  assert.equal(choiceActionLabel(choices[0]), 'Creates January 2027 · new draft');
 });
 
 test('AC-2/AC-3 existing current draft and locked next month are opened, not created', () => {

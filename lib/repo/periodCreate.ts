@@ -13,16 +13,17 @@ export async function createPeriodIfAbsent(
   userId: string,
   periodId: string,
   options?: Omit<PeriodCreateOptions, 'workspaceId'>
-): Promise<PeriodCreateResult> {
+): Promise<PeriodCreateResult & { added: number }> {
   const { workspaceId } = withWorkspaceWrite({} as Record<string, never>);
-  // BUDG-45: the month's linked annual costs land in the same transaction that creates it.
-  const { created, status } = await createPeriodWithAnnualCosts(
+  // BUDG-45/46: the month's year-plan items with an estimate land in the same transaction that creates it.
+  const { created, status, added, overCap } = await createPeriodWithAnnualCosts(
     { firestore: db, userId, appCurrency: APP_CURRENCY, workspaceId, periodDocIdFor: scopedPeriodDocId },
     periodId,
     options?.title || monthTitle(periodId),
     { ...options, ...(workspaceId ? { workspaceId } : {}) }
   );
-  return { created, status };
+  if (overCap > 0) console.warn(`createPeriodIfAbsent: ${overCap} year-plan item(s) over the activation cap stay offered through Add`);
+  return { created, status, added };
 }
 
 export type PeriodState = { exists: boolean; status: 'DRAFT' | 'DECIDED' | null };

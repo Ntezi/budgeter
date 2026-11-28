@@ -78,7 +78,7 @@ export function defaultChoiceId(choices: MonthChoice[]): string {
 }
 
 export function choiceActionLabel(choice: MonthChoice): string {
-  if (choice.kind === 'NEW') return `Creates ${choice.title} · blank draft`;
+  if (choice.kind === 'NEW') return `Creates ${choice.title} · new draft`;
   if (choice.kind === 'OPEN_DRAFT') return `Opens ${choice.title} · existing draft`;
   return `Opens ${choice.title} · locked, read-only`;
 }
