@@ -199,6 +199,27 @@ test('AC-5 a new draft month includes estimated year items once as planned lines
   guard.assertOnlyLoopback();
 });
 
+test('AC-1 Escape collapses the grid only; focus on the field button, Tab moves on and stays; a second Escape closes the sheet', async ({ page }, info) => {
+  const guard = await signIn(page, info);
+  await openYear(page);
+  await openNew(page);
+  await expect(page.getByTestId('year-item-date-panel')).toBeVisible();
+  await page.getByTestId(`year-item-date-day-${Y}-01-01`).focus();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('year-item-date-panel')).toHaveCount(0);
+  await expect(page.getByTestId('year-item-sheet')).toBeVisible();
+  await expect(page.getByTestId('year-item-date-button')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByTestId('year-item-date-button')).not.toBeFocused();
+  const moved = await page.evaluate(() => (document.activeElement as HTMLElement | null)?.outerHTML.slice(0, 120));
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.outerHTML.slice(0, 120)), 'focus stays where Tab put it').toBe(moved);
+  await expect(page.getByTestId('year-item-sheet')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('year-item-sheet')).toHaveCount(0, { timeout: 3000 });
+  guard.assertOnlyLoopback();
+});
+
 test('AC-1 the year item sheet still closes from anywhere', async ({ page }, info) => {
   const guard = await signIn(page, info);
   await openYear(page);

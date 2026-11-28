@@ -31,18 +31,25 @@ const shortLabel = (iso: string) => {
 const monthLabel = (ym: string) => `${MONTH_NAMES[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
 
 /** The sheet's focus trap and the unmounting of the focused cell can both steal focus a moment later: retry until it sticks. */
-function focusWhenReady(id: string) {
-  if (!WEB) return () => undefined;
-  const timers: ReturnType<typeof setTimeout>[] = [];
-  [0, 40, 120, 300].forEach((ms) =>
-    timers.push(
-      setTimeout(() => {
-        const el = document.getElementById(id);
-        if (el && document.activeElement !== el) el.focus();
-      }, ms)
-    )
-  );
-  return () => timers.forEach(clearTimeout);
+function focusWhenReady(id: string, scope?: HTMLElement | null) {
+  if (!WEB) return;
+  const attempt = () => {
+    const el = document.getElementById(id);
+    if (el && document.activeElement !== el) el.focus();
+    return el;
+  };
+  attempt();
+  // A few frames more (about 160 ms), only while focus sits on the body, a plain container or inside this picker:
+  // a field the user tabbed to is never pulled back.
+  let frames = 0;
+  const tick = () => {
+    const a = document.activeElement as HTMLElement | null;
+    if (a && a.id === id) return;
+    const free = !a || a === document.body || Boolean(scope?.contains(a)) || !a.matches('input, textarea, select, button, a[href], [role="combobox"]');
+    if (free) attempt();
+    if (++frames < 10) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 
 type Props = {
@@ -84,13 +91,21 @@ export function DatePickerField({ value, onChange, min, max, planYear, startExpa
 
   useEffect(() => {
     if (!WEB || !focusReq || !expanded) return;
-    return focusWhenReady(`${idBase}${cursor}`);
+    focusWhenReady(`${idBase}${cursor}`, wrapRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusReq]);
 
+  // The button gets focus once the grid has left the DOM (the focused day cell is gone by then, so nothing is left to steal it).
+  const wantButtonFocus = useRef(false);
   function focusButton() {
-    focusWhenReady(buttonId);
+    wantButtonFocus.current = true;
   }
+  useEffect(() => {
+    if (expanded || !wantButtonFocus.current) return;
+    wantButtonFocus.current = false;
+    focusWhenReady(buttonId, wrapRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded]);
   function pick(iso: string) {
     onChange(iso);
     setCursor(iso);
@@ -103,15 +118,34 @@ export function DatePickerField({ value, onChange, min, max, planYear, startExpa
     setCursor(next);
     setViewMonth(next.slice(0, 7));
   }
-  function onKeyDown(e: any) {
-    const key: string | undefined = e?.key ?? e?.nativeEvent?.key;
-    if (key === 'Escape' && expanded) {
-      e.preventDefault?.();
-      e.stopPropagation?.();
+  // Escape: a native capture listener on the wrapper, so the sheet's own Escape handling (the Modal listens natively) never sees it.
+  const wrapRef = useRef<any>(null);
+  useEffect(() => {
+    const el = wrapRef.current as HTMLElement | null;
+    if (!WEB || !expanded || !el?.addEventListener) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !el.contains(document.activeElement)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+      // RN-web's Modal closes on document keyup Escape: swallow the matching keyup of this one Escape.
+      const swallow = (u: KeyboardEvent) => {
+        if (u.key !== 'Escape') return;
+        u.stopImmediatePropagation();
+        u.stopPropagation();
+        u.preventDefault();
+        window.removeEventListener('keyup', swallow, true);
+      };
+      window.addEventListener('keyup', swallow, true);
+      setTimeout(() => window.removeEventListener('keyup', swallow, true), 1000);
       setExpanded(false);
       focusButton();
-      return;
-    }
+    };
+    window.addEventListener('keydown', onEsc, true);
+    return () => window.removeEventListener('keydown', onEsc, true);
+  }, [expanded]);
+  function onKeyDown(e: any) {
+    const key: string | undefined = e?.key ?? e?.nativeEvent?.key;
     if (!expanded || !key || !KEYS.includes(key as PickerKey)) return;
     if (!(e?.target as HTMLElement | undefined)?.id?.startsWith?.(idBase)) return; // arrows act on the days only
     e.preventDefault?.();
@@ -128,6 +162,7 @@ export function DatePickerField({ value, onChange, min, max, planYear, startExpa
 
   return (
     <View
+      ref={wrapRef}
       testID={testID}
       {...({ dataSet: { localEscape: expanded ? 'open' : 'closed' }, onKeyDown } as object)}
       className="gap-2"
