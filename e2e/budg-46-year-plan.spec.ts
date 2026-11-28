@@ -1,5 +1,5 @@
 // BUDG-46 e2e (emulators, synthetic seed): inline calendar bound to the plan year, derived budget month,
-// "Expected cost (optional)" help, monthly goals (Year editable, Month read-only), new draft inclusion, and the
+// "Expected cost (optional)" help, an annual outline and an expenses-only month grid, new draft inclusion, and the
 // AC-6 release smoke (device date in 2026, plan year 2027, also under America/Los_Angeles).
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { ensureYear, expectSheetClosesFromAnywhere, listIds, noPageScroll, pickDate, reseed, shot, signIn } from './helpers';
@@ -144,10 +144,23 @@ test('Yearly outline saves by year; monthly goals are absent', async ({ page }, 
   for (const month of ['01', '02']) {
     const tile = page.getByTestId(`year-month-${Y}-${month}`);
     await tile.click();
-    await expect(tile).toHaveAttribute('aria-selected', 'true');
+    await expect(tile).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('year-calendar-month-detail')).toBeVisible();
     await expect(page.getByTestId('year-calendar-month-detail').locator('textarea')).toHaveCount(0);
   }
+  await page.getByTestId(`year-month-${Y}-03`).click();
+  const march = page.getByTestId('year-calendar-month-detail');
+  await expect(march).toContainText('Wedding gift');
+  await expect(march).toContainText('Course fees');
+  await expect(march).toContainText('Legacy override item');
+  await expect(march).not.toContainText('Renew library card');
+  const size = await noPageScroll(page);
+  expect(size.scrollWidth).toBeLessThanOrEqual(size.innerWidth);
+  await shot(page, info, 'expense-calendar-sample');
+  await page.getByTestId(`year-month-${Y}-04`).click();
+  await expect(march).not.toContainText('Legacy override item');
+  await months.click();
+  await expect(march).toHaveCount(0);
   await expect(page.locator('[data-testid^="month-goals-"]')).toHaveCount(0);
   const goal = 'Pay down the card\nStart the annual savings plan';
   await field.fill(goal);

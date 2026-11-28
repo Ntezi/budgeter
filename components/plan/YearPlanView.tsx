@@ -236,7 +236,7 @@ export function YearPlanView({ uid, periods }: Props) {
                       testID={`year-month-${pid}`}
                       accessibilityRole="button"
                       accessibilityLabel={`${monthTitle(pid)}, ${rows.length} planned ${rows.length === 1 ? 'expense' : 'expenses'}`}
-                      accessibilityState={{ selected: chosen }}
+                      aria-pressed={chosen}
                       onPress={() => setMonthSelected(chosen ? null : pid)}
                       className={`min-h-11 min-w-0 flex-1 items-center justify-center rounded-md border px-1 py-1.5 ${chosen ? 'border-foreground bg-muted dark:border-zinc-400 dark:bg-zinc-800' : 'border-border dark:border-zinc-700'}`}
                     >

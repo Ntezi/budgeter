@@ -103,7 +103,7 @@ export async function ensureYear(page: Page, year: number) {
   if ((await trigger.textContent()) === String(year)) return;
   await trigger.click();
   await page.getByText(String(year), { exact: true }).last().click();
-  await expect(page.getByTestId('year-plan-view').getByText(`${year} by month`)).toBeVisible();
+  await expect(trigger).toHaveText(String(year));
 }
 
 /** BUDG-46: picks a day in the open Add/Edit year item sheet through the inline calendar (month buttons, then the day). */
