@@ -1,5 +1,5 @@
-// BUDG-2 Year view inside Plan: annual outline, upcoming dated items and the items of the
-// year by due month. Reads only; writes happen in YearItemForm (year items, outline) and in a
+// BUDG-2 Year view inside Plan: annual outline, upcoming dated items and planned expenses by
+// funding month. Reads only; writes happen in YearItemForm (year items, outline) and in a
 // month's draft (From your year plan). Existing components and classes only.
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -19,7 +19,7 @@ import { saveOutline, watchYearItems, watchYearLines, watchYearOutline, type Yea
 import { fmtMoney } from '@/lib/format';
 import { fromMinor } from '@/lib/money';
 import { monthTitle } from '@/lib/rules/months';
-import { budgetInOf, hasEstimate, itemsByDueMonth, statusOf, upcoming, yearTotals, type LinkedLine } from '@/lib/rules/yearPlan';
+import { budgetInOf, hasEstimate, expensesByBudgetMonth, statusOf, upcoming, yearTotals, type LinkedLine } from '@/lib/rules/yearPlan';
 
 const UPCOMING_DAYS = 60;
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -117,16 +117,14 @@ export function YearPlanView({ uid, periods }: Props) {
 
   const periodById = useMemo(() => Object.fromEntries(periods.map((p) => [p.id, p])), [periods]);
   const yearItems = useMemo(() => items.filter((i) => String(i.dueDate).startsWith(`${year}-`)), [items, year]);
-  const byMonth = useMemo(() => itemsByDueMonth(yearItems, year), [yearItems, year]);
+  const byMonth = useMemo(() => expensesByBudgetMonth(items, year), [items, year]);
+  const reminders = useMemo(() => yearItems.filter(item => !hasEstimate(item)), [yearItems]);
   const soon = useMemo(() => upcoming(items, today, UPCOMING_DAYS), [items, today]);
   const totals = useMemo(() => yearTotals(yearItems, lines), [yearItems, lines]);
-  const freeMonths = Object.entries(byMonth).filter(([, rows]) => !rows.length).map(([pid]) => MONTHS_SHORT[Number(pid.slice(5)) - 1]);
-
-  // Keep all 12 months. Months with items, or the default month, start open.
-  const [toggled, setToggled] = useState<Record<string, boolean>>({});
-  const defaultMonth = year === thisYear ? today.slice(0, 7) : `${year}-01`;
-  const [visibleMonthsYear, setVisibleMonthsYear] = useState<number | null>(null);
-  const monthsOpen = visibleMonthsYear === year;
+  const [monthsOpen, setMonthsOpen] = useState(false);
+  const [monthSelected, setMonthSelected] = useState<string | null>(null);
+  const [remindersOpen, setRemindersOpen] = useState(false);
+  const selectedExpenses = monthSelected ? byMonth[monthSelected] ?? [] : [];
 
   function editDraft(key: string, text: string, baseRevision: number) {
     setDrafts((d) => ({ ...d, [key]: { text, base: d[key]?.base ?? baseRevision } }));
@@ -206,7 +204,7 @@ export function YearPlanView({ uid, periods }: Props) {
     <View className="gap-4" testID="year-plan-view">
       <View className="flex-row flex-wrap items-center justify-between gap-2">
         <View className="z-20 w-32">
-          <DropdownField value={String(year)} options={yearOptions} onChange={(v) => { setYear(Number(v)); setVisibleMonthsYear(null); }} menuStrategy="inline" triggerClassName="h-11 lg:h-9" />
+          <DropdownField value={String(year)} options={yearOptions} onChange={(v) => { setYear(Number(v)); setMonthsOpen(false); setMonthSelected(null); setRemindersOpen(false); }} menuStrategy="inline" triggerClassName="h-11 lg:h-9" />
         </View>
         <AppButton label="Add dated item" size="touch" onPress={(e) => openForm(null, e)} />
       </View>
@@ -221,40 +219,54 @@ export function YearPlanView({ uid, periods }: Props) {
       </View>
 
       <View className="gap-2" testID="year-months">
-        <Pressable accessibilityRole="button" aria-expanded={monthsOpen} testID="year-months-toggle" onPress={() => setVisibleMonthsYear(monthsOpen ? null : year)} className="min-h-11 flex-row items-center justify-between rounded-xl border border-border bg-card px-4 dark:border-zinc-800 dark:bg-zinc-900">
-          <Text className="text-sm font-semibold text-foreground dark:text-zinc-50">{`${year} by month`}</Text>
-          <MaterialCommunityIcons name={monthsOpen ? "chevron-up" : "chevron-down"} size={20} color="#717182" />
+        <Pressable accessibilityRole="button" aria-expanded={monthsOpen} testID="year-months-toggle" onPress={() => setMonthsOpen(!monthsOpen)} className="min-h-11 flex-row items-center gap-3 rounded-xl border border-border bg-card px-4 dark:border-zinc-800 dark:bg-zinc-900">
+          <MaterialCommunityIcons name="calendar-month-outline" size={19} color="#717182" />
+          <Text className="flex-1 text-sm font-semibold text-foreground dark:text-zinc-50">{`${year} expense calendar`}</Text>
+          <MaterialCommunityIcons name={monthsOpen ? 'chevron-up' : 'chevron-down'} size={20} color="#717182" />
         </Pressable>
         {monthsOpen ? (
-        <View className="overflow-hidden rounded-xl border border-border bg-card dark:border-zinc-800 dark:bg-zinc-900">
-          {Object.entries(byMonth)
-            .map(([pid, rows], i) => {
-              const isClosed = !(toggled[pid] ?? (rows.length > 0 || pid === defaultMonth));
-              const sum = rows.reduce((acc, r) => acc + (hasEstimate(r) ? fromMinor(r.estimateMinor!) : 0), 0);
-              return (
-                <View key={pid} className={i > 0 ? 'border-t border-border dark:border-zinc-800' : undefined} testID={`year-month-${pid}`}>
-                  <Pressable
-                    accessibilityRole="button"
-                    aria-expanded={!isClosed}
-                    onPress={() => setToggled((prev) => ({ ...prev, [pid]: isClosed }))}
-                    className="min-h-11 lg:min-h-9 flex-row items-center gap-3 px-4"
-                  >
-                    <Text className="min-w-0 flex-1 text-sm font-semibold text-foreground dark:text-zinc-50" numberOfLines={1}>{monthTitle(pid)}</Text>
-                    <Text className="shrink-0 text-xs text-muted-foreground dark:text-zinc-400">{`${rows.length ? `${rows.length} ${rows.length === 1 ? 'item' : 'items'} · ${fmtMoney(sum)}` : 'No items'}`}</Text>
-                    <MaterialCommunityIcons name={isClosed ? 'chevron-down' : 'chevron-up'} size={20} color="#717182" />
-                  </Pressable>
-                  {isClosed ? null : rows.length ? rows.map((item) => renderItem(item)) : (
-                    <Text className="border-t border-border px-4 py-2.5 text-xs text-muted-foreground dark:border-zinc-800 dark:text-zinc-400">No dated items.</Text>
-                  )}
-                </View>
-              );
-            })}
-          {freeMonths.length === 12 ? (
-            <Text className="px-4 py-4 text-xs text-muted-foreground dark:text-zinc-400">Add dates you must not forget, like renewals.</Text>
-          ) : null}
-        </View>
+          <View className="gap-3 rounded-xl border border-border bg-card p-3 dark:border-zinc-800 dark:bg-zinc-900">
+            {[0, 3, 6, 9].map(start => (
+              <View className="flex-row gap-2" key={start}>
+                {Object.entries(byMonth).slice(start, start + 3).map(([pid, rows], i) => {
+                  const chosen = monthSelected === pid;
+                  return (
+                    <Pressable
+                      key={pid}
+                      testID={`year-month-${pid}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${monthTitle(pid)}, ${rows.length} planned ${rows.length === 1 ? 'expense' : 'expenses'}`}
+                      accessibilityState={{ selected: chosen }}
+                      onPress={() => setMonthSelected(chosen ? null : pid)}
+                      className={`min-h-11 min-w-0 flex-1 items-center justify-center rounded-md border px-1 py-1.5 ${chosen ? 'border-foreground bg-muted dark:border-zinc-400 dark:bg-zinc-800' : 'border-border dark:border-zinc-700'}`}
+                    >
+                      <Text className="text-sm font-medium text-foreground dark:text-zinc-50">{MONTHS_SHORT[start + i]}</Text>
+                      {rows.length ? <Text className="text-xs text-muted-foreground dark:text-zinc-400">{rows.length}</Text> : null}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ))}
+            {monthSelected ? (
+              <View className="overflow-hidden rounded-lg border border-border dark:border-zinc-800" testID="year-calendar-month-detail">
+                <Text className="px-3 py-2 text-sm font-semibold text-foreground dark:text-zinc-50" accessibilityRole="header">{monthTitle(monthSelected)}</Text>
+                {selectedExpenses.length ? selectedExpenses.map(item => renderItem(item, true)) : (
+                  <Text className="px-3 pb-3 text-xs text-muted-foreground dark:text-zinc-400">No planned Year Plan expenses for this month.</Text>
+                )}
+              </View>
+            ) : <Text className="text-xs text-muted-foreground dark:text-zinc-400">Choose a month to see its planned expenses.</Text>}
+          </View>
         ) : null}
       </View>
+      {reminders.length ? (
+        <View className="overflow-hidden rounded-xl border border-border bg-card dark:border-zinc-800 dark:bg-zinc-900" testID="year-reminders">
+          <Pressable accessibilityRole="button" aria-expanded={remindersOpen} onPress={() => setRemindersOpen(!remindersOpen)} className="min-h-11 flex-row items-center justify-between px-4">
+            <Text className="text-sm font-semibold text-foreground dark:text-zinc-50">{`Date-only reminders (${reminders.length})`}</Text>
+            <MaterialCommunityIcons name={remindersOpen ? 'chevron-up' : 'chevron-down'} size={20} color="#717182" />
+          </Pressable>
+          {remindersOpen ? reminders.map(item => renderItem(item)) : null}
+        </View>
+      ) : null}
       <AppCard className="gap-2">
         <Text className="text-sm font-semibold text-foreground dark:text-zinc-50">{`Outline ${year}`}</Text>
         <NotesField
@@ -280,10 +292,6 @@ export function YearPlanView({ uid, periods }: Props) {
           </Text>
         </View>
       </AppCard>
-
-      {freeMonths.length ? (
-        <Text className="text-xs text-muted-foreground">{freeMonths.length === 12 ? `No dated items in ${year} yet.` : `Nothing planned in ${freeMonths.join(', ')}.`}</Text>
-      ) : null}
 
       <YearItemForm
         uid={uid}

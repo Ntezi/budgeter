@@ -163,6 +163,8 @@ test('AC-4 pick a fixture annual cost, Budget in differs from due, activation ad
 
 
   // Pending: warning chip plus Linked badge; nothing written yet.
+  await page.getByTestId('year-months-toggle').click();
+  await page.getByTestId(`year-month-${BUDGET_IN}`).click();
   const row = page.getByTestId(`year-item-${item.id}`).first();
   await expect(row).toContainText(`Budget in ${monthTitle(BUDGET_IN)}`);
   await expect(row).toContainText('Linked');
@@ -203,6 +205,9 @@ test('AC-4 pick a fixture annual cost, Budget in differs from due, activation ad
   // Year Plan now says it is in the budget.
   await page.goto('/budgets');
   await page.getByText('Year', { exact: true }).first().click();
+  await ensureYear(page, Number(BUDGET_IN.slice(0, 4)));
+  await page.getByTestId('year-months-toggle').click();
+  await page.getByTestId(`year-month-${BUDGET_IN}`).click();
   await expect(page.getByTestId(`year-item-${item.id}`).first()).toContainText(`In ${monthTitle(BUDGET_IN)} budget`);
   guard.assertOnlyLoopback();
 });

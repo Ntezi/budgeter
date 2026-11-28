@@ -116,12 +116,14 @@ test('AC-1/2/3 calendar: plan year only, edge days, keyboard, Escape order, labe
 test('AC-2 legacy override is shown with Use due month; a title edit keeps it, Use due month clears it', async ({ page }, info) => {
   const guard = await signIn(page, info);
   await openYear(page);
+  await page.getByTestId('year-months-toggle').click();
+  await page.getByTestId(`year-month-${Y}-03`).click();
   await page.getByRole('button', { name: 'Edit Legacy override item', exact: true }).first().click();
   await expect(page.getByTestId('year-item-budget-note')).toContainText(`Budget in March ${Y}. You chose this earlier; it is due in April ${Y}.`);
   await page.getByLabel('Title').fill('Legacy override item 2');
   await page.getByText('Save', { exact: true }).click();
   await expect.poll(async () => str(await itemByTitle('Legacy override item 2'), 'budgetInPeriodId')).toBe(`${Y}-03`);
-  await page.getByLabel('Edit Legacy override item 2').click();
+  await page.getByLabel('Edit Legacy override item 2').first().click();
   await page.getByTestId('year-item-use-due-month').click();
   await expect(page.getByTestId('year-item-budget-note')).toContainText(`Budget in April ${Y}. Added when that month starts.`);
   await page.getByText('Save', { exact: true }).click();
@@ -140,11 +142,11 @@ test('Yearly outline saves by year; monthly goals are absent', async ({ page }, 
   await months.click();
   await expect(page.locator(`[data-testid^="year-month-${Y}-"]`)).toHaveCount(12);
   for (const month of ['01', '02']) {
-    const row = page.getByTestId(`year-month-${Y}-${month}`);
-    const toggle = row.getByRole('button').first();
-    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    await expect(row.locator('textarea')).toHaveCount(0);
+    const tile = page.getByTestId(`year-month-${Y}-${month}`);
+    await tile.click();
+    await expect(tile).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('year-calendar-month-detail')).toBeVisible();
+    await expect(page.getByTestId('year-calendar-month-detail').locator('textarea')).toHaveCount(0);
   }
   await expect(page.locator('[data-testid^="month-goals-"]')).toHaveCount(0);
   const goal = 'Pay down the card\nStart the annual savings plan';

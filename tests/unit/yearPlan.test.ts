@@ -6,6 +6,7 @@ import {
   budgetInChoices,
   budgetInOf,
   editPreview,
+  expensesByBudgetMonth,
   itemsByDueMonth,
   offersForDraft,
   upcoming,
@@ -215,4 +216,14 @@ test('BUDG-46 closed month: linked blocked only when link or month is new/change
   assert.equal(linkNeedsOpenMonth({ dueDate: '2034-03-10' }, null), false, 'unlinked is never blocked');
   assert.equal(closedMonthLinkedError('March 2034'), 'March 2034 is closed. Pick a date in another month.');
   assert.equal(closedMonthUnlinkedNote('March 2034'), 'March 2034 is closed, so this stays out of its budget.');
+});
+
+test('expense calendar has twelve months, uses funding month and omits date-only and cancelled items', () => {
+  const crossYear: YearItem = { id: 'yr-c', title: 'Annual fee', dueDate: '2028-01-08', budgetInPeriodId: '2027-12', estimateMinor: 500 };
+  const cancelled: YearItem = { ...renewal, id: 'yr-d', status: 'CANCELLED' };
+  const map = expensesByBudgetMonth([dateOnly, renewal, cancelled, crossYear], 2027);
+  assert.equal(Object.keys(map).length, 12);
+  assert.deepEqual(map['2027-05'].map(item => item.id), ['yr-a']);
+  assert.deepEqual(map['2027-06'], []);
+  assert.deepEqual(map['2027-12'].map(item => item.id), ['yr-c']);
 });

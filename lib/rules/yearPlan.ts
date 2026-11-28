@@ -304,6 +304,18 @@ export function itemsByDueMonth<T extends YearItem>(items: T[], year: number) {
   return map;
 }
 
+/** Dated expenses by funding month. Does not include reminders or regular costs. */
+export function expensesByBudgetMonth<T extends YearItem>(items: T[], year: number): Record<string, T[]> {
+  const months = itemsByDueMonth<T>([], year);
+  for (const item of items) {
+    if (!hasEstimate(item) || statusOf(item) === 'CANCELLED') continue;
+    const pid = budgetInOf(item);
+    if (months[pid]) months[pid].push(item);
+  }
+  Object.values(months).forEach(rows => rows.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.title.localeCompare(b.title)));
+  return months;
+}
+
 /** Budget-in choices for a due date: six months before it up to the month after. */
 export function budgetInChoices(dueDate: string) {
   if (!isDateOnly(dueDate)) return [];
