@@ -26,9 +26,11 @@ import {
   buildShoppingCatalogCsv,
   deleteShoppingCategory,
   deleteShoppingCatalogItem,
+  fillMissingCatalogUnit,
   type ShoppingCatalogItem,
   type ShoppingCategory,
   updateShoppingCatalogItem,
+  setShoppingCatalogDefaultUnit,
   upsertShoppingCatalogItem,
   watchShoppingCatalog,
   watchShoppingCategories,
@@ -46,9 +48,13 @@ import { deleteReceiptIn, listPriceObservationsIn } from '@/lib/repo/receiptsOps
 import { APP_CURRENCY } from '@/components/shopping/ReceiptModal';
 import { planGroupLabel } from '@/lib/groups';
 import { parseTagsInput, tagsToInput } from '@/lib/tags';
+import { SHOPPING_UNITS, type ShoppingUnit } from '@/lib/rules/catalogMatch';
+import { CATALOG_UNIT_LABELS, catalogDefaultUnit, suggestCatalogUnit } from '@/lib/rules/catalogUnits';
 
+const UNIT_OPTIONS = [{ label: "No default", value: "" }, ...SHOPPING_UNITS.map(value => ({ label: CATALOG_UNIT_LABELS[value], value }))];
 type CatalogDraft = {
   name: string;
+  defaultUnit: ShoppingUnit | "";
   category: string;
   tagsInput: string;
   assignedPlanItemId: string;
@@ -81,7 +87,7 @@ export default function ShoppingItemsScreen() {
   const [selectedPid, setSelectedPid] = useState(periodIdFromDate());
   const [planItems, setPlanItems] = useState<PlanItem[]>([]);
 
-  const [draft, setDraft] = useState<CatalogDraft>({ name: '', category: '', tagsInput: '', assignedPlanItemId: '' });
+  const [draft, setDraft] = useState<CatalogDraft>({ name: '', defaultUnit: '', category: '', tagsInput: '', assignedPlanItemId: '' });
   const [categoryDraft, setCategoryDraft] = useState('');
 
   const [search, setSearch] = useState('');
@@ -100,6 +106,11 @@ export default function ShoppingItemsScreen() {
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
 
   const [selectedItem, setSelectedItem] = useState<ShoppingCatalogItem | null>(null);
+  const [unitSaving, setUnitSaving] = useState(false);
+  const [unitError, setUnitError] = useState("");
+  const [unitReview, setUnitReview] = useState(false);
+  const [unitBackfillStatus, setUnitBackfillStatus] = useState("");
+  const [unitBackfillBusy, setUnitBackfillBusy] = useState(false);
   const [priceHistory, setPriceHistory] = useState<PriceHistoryEntry[]>([]);
   const [receiptPrices, setReceiptPrices] = useState<PriceObservation[]>([]);
   const [receiptPricesTick, setReceiptPricesTick] = useState(0);
@@ -410,13 +421,14 @@ export default function ShoppingItemsScreen() {
     await upsertShoppingCatalogItem(uid, {
       name,
       category,
+      ...(draft.defaultUnit ? { defaultUnit: draft.defaultUnit } : {}),
       tags,
       assignedPlanItemId: assignedPlan?.value || '',
       assignedPlanItemName: assignedPlan?.name || '',
       assignedGroup: assignedPlan?.group,
     });
     if (category) await addShoppingCategory(uid, category);
-    setDraft({ name: '', category, tagsInput: '', assignedPlanItemId: draft.assignedPlanItemId });
+    setDraft({ name: '', defaultUnit: '', category, tagsInput: '', assignedPlanItemId: draft.assignedPlanItemId });
     setScreenError('');
   }
 
@@ -438,6 +450,7 @@ export default function ShoppingItemsScreen() {
       const newId = await upsertShoppingCatalogItem(uid, {
         name,
         category,
+        ...(normalize(name) !== normalize(row.name) ? { defaultUnit: rows.find(r => r.id === row.id)?.defaultUnit } : {}),
         tags,
         assignedPlanItemId: assignedPlan?.value || '',
         assignedPlanItemName: assignedPlan?.name || '',
@@ -578,7 +591,46 @@ export default function ShoppingItemsScreen() {
   }
 
 
+  const unitSuggestions = useMemo(() => {
+    const byItem = new Map<string, PriceObservation[]>();
+    for (const observation of allObservations) {
+      if (!observation.catalogItemId) continue;
+      const list = byItem.get(observation.catalogItemId) ?? [];
+      list.push(observation);
+      byItem.set(observation.catalogItemId, list);
+    }
+    return rows.flatMap(row => {
+      if (!row.id || row.defaultUnit || row.pending) return [];
+      const unit = suggestCatalogUnit(byItem.get(row.id) ?? []);
+      return unit ? [{ id: row.id, name: row.name, unit }] : [];
+    });
+  }, [rows, allObservations]);
+
+  async function applyUnitSuggestions() {
+    if (!uid || unitBackfillBusy || !unitSuggestions.length) return;
+    setUnitBackfillBusy(true);
+    let updated = 0;
+    try {
+      for (const row of unitSuggestions) if (await fillMissingCatalogUnit(uid, row.id, row.unit)) updated++;
+      setUnitBackfillStatus('Set ' + updated + ' missing default units.');
+    } catch {
+      setUnitBackfillStatus('Set ' + updated + ' default units before the update stopped. Try again for the remaining items.');
+    } finally {
+      setUnitBackfillBusy(false);
+    }
+  }
+
   const detail = selectedItem?.id ? edits[selectedItem.id] : undefined;
+  const currentUnit = catalogDefaultUnit(rows.find(row => row.id === selectedItem?.id)?.defaultUnit);
+  const suggestedUnit = currentUnit ? '' : suggestCatalogUnit(receiptPrices.filter(row => row.catalogItemId === selectedItem?.id));
+  async function saveDefaultUnit(value: string) {
+    if (!uid || !selectedItem?.id || unitSaving || value === currentUnit) return;
+    setUnitSaving(true);
+    setUnitError('');
+    try { await setShoppingCatalogDefaultUnit(uid, selectedItem.id, catalogDefaultUnit(value)); }
+    catch { setUnitError('Could not save the default unit. Try again.'); }
+    finally { setUnitSaving(false); }
+  }
   const pendingRows = rows.filter((row) => row.pending === true && row.id);
   const approvedRows = rows.filter((row) => row.pending !== true);
 
@@ -705,6 +757,9 @@ export default function ShoppingItemsScreen() {
           <FormField label="Name">
             <AppInput autoFocus value={draft.name} onChangeText={(value) => setDraft((prev) => ({ ...prev, name: value }))} placeholder="Rice 5 kg" accessibilityLabel="Catalog item name" className="" />
           </FormField>
+          <FormField label="Default unit">
+            <DropdownField value={draft.defaultUnit} options={UNIT_OPTIONS} onChange={(value) => setDraft((prev) => ({ ...prev, defaultUnit: catalogDefaultUnit(value) }))} menuStrategy="inline" triggerClassName="min-h-11 lg:min-h-9" />
+          </FormField>
           <FormField label="Category">
             <DropdownField value={draft.category} options={categoryChoice} onChange={(value) => setDraft((prev) => ({ ...prev, category: value }))} menuStrategy="inline" triggerClassName="min-h-11 lg:min-h-9" />
           </FormField>
@@ -793,6 +848,12 @@ export default function ShoppingItemsScreen() {
               <FormField label="Name">
                 <AppInput value={detail.name} onChangeText={(value) => setEditField(selectedItem.id!, { name: value })} accessibilityLabel="Catalog item name" className="" />
               </FormField>
+              <FormField label="Default unit">
+                <DropdownField value={currentUnit} options={UNIT_OPTIONS} onChange={(value) => void saveDefaultUnit(value)} disabled={unitSaving} menuStrategy="inline" triggerClassName="min-h-11 lg:min-h-9" />
+                <Text className="text-xs text-muted-foreground dark:text-zinc-400">Used when you add this item to a new list. Saved separately from other details.</Text>
+                {unitError ? <Text role="alert" className="text-xs text-red-600">{unitError}</Text> : null}
+                {suggestedUnit ? <AppButton label={'Use ' + CATALOG_UNIT_LABELS[suggestedUnit] + ' from receipts'} variant="ghost" size="touch" disabled={unitSaving} onPress={() => void saveDefaultUnit(suggestedUnit)} /> : null}
+              </FormField>
               <FormField label="Category">
                 <DropdownField value={detail.category} options={categoryChoice} onChange={(value) => setEditField(selectedItem.id!, { category: value })} menuStrategy="inline" triggerClassName="min-h-11 lg:min-h-9" />
               </FormField>
@@ -829,6 +890,20 @@ export default function ShoppingItemsScreen() {
 
       <AppSheet open={manageOpen} onClose={() => setManageOpen(false)} title="Manage catalog" testID="catalog-manage-sheet">
         <View className="gap-8">
+          <View className="gap-2">
+            <Text role="heading" aria-level={3} className="text-sm font-semibold text-foreground dark:text-zinc-50">Default units</Text>
+            <Text className="text-xs text-muted-foreground dark:text-zinc-400">Review missing units suggested by matching receipts. Existing defaults and prices stay unchanged.</Text>
+            <AppButton label={unitReview ? 'Hide suggestions' : 'Review ' + unitSuggestions.length + ' unit suggestions'} variant="outline" size="touch" onPress={() => setUnitReview(value => !value)} />
+            {unitReview ? (
+              <View className="gap-2">
+                {unitSuggestions.length ? unitSuggestions.map(row => (
+                  <Text key={row.id} className="text-sm text-foreground dark:text-zinc-50">{row.name + ': ' + CATALOG_UNIT_LABELS[row.unit]}</Text>
+                )) : <Text className="text-sm text-muted-foreground">No missing units have enough matching receipts yet.</Text>}
+                <AppButton label={unitBackfillBusy ? 'Setting units…' : 'Set suggested units'} size="touch" disabled={!unitSuggestions.length || unitBackfillBusy} onPress={() => void applyUnitSuggestions()} />
+              </View>
+            ) : null}
+            {unitBackfillStatus ? <Text role="status" className="text-xs text-muted-foreground">{unitBackfillStatus}</Text> : null}
+          </View>
           <View className="gap-3">
             <Text role="heading" aria-level={3} className="text-sm font-semibold text-foreground dark:text-zinc-50">Change many items</Text>
             <AppSegmented

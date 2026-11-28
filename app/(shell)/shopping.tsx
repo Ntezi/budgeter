@@ -1,3 +1,4 @@
+import { catalogDefaultUnit } from '@/lib/rules/catalogUnits';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -1650,7 +1651,7 @@ export default function ShoppingScreen() {
         onClose={() => setAddOpen(false)}
         title="Add item"
         draft={addDraft}
-        onChange={(patch) => setAddDraft((prev) => ({ ...prev, ...patch, ...(patch.name !== undefined || patch.unit !== undefined ? { choice: '' } : {}) }))}
+        onChange={(patch) => setAddDraft((prev) => ({ ...prev, ...patch, ...(patch.name !== undefined ? { choice: '' } : {}) }))}
         categoryOptions={addCategoryOptions}
         candidates={addCandidates.map((m) => ({
           id: m.item.id as string,
@@ -1658,7 +1659,10 @@ export default function ShoppingScreen() {
           hint: m.packDiffers ? 'Different pack' : m.reason === 'alias' ? 'Other spelling' : undefined,
         }))}
         choice={addDraft.choice}
-        onChoice={(choice) => setAddDraft((prev) => ({ ...prev, choice }))}
+        onChoice={(choice) => setAddDraft((prev) => {
+          const defaultFor = (key: string) => key.startsWith('use:') ? catalogDefaultUnit(catalogRows.find(row => row.id === key.slice(4))?.defaultUnit) : '';
+          return { ...prev, choice, unit: prev.unit && prev.unit !== defaultFor(prev.choice) ? prev.unit : defaultFor(choice) };
+        })}
         saveToCatalog={addDraft.saveToCatalog}
         onSaveToCatalog={(value) => setAddDraft((prev) => ({ ...prev, saveToCatalog: value }))}
         error={addError}

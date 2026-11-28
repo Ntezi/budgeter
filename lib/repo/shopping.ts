@@ -7,6 +7,7 @@ import {
   getDocs,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -14,6 +15,8 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { Group } from './periods';
+import { catalogDefaultUnit } from '@/lib/rules/catalogUnits';
+import type { ShoppingUnit } from '@/lib/rules/catalogMatch';
 import { docMatchesActiveScope, withWorkspaceWrite } from './scope';
 import { toSharedItemFields, toSharedPatch } from './sharedListsCore';
 
@@ -87,6 +90,7 @@ export type ShoppingCatalogItem = PendingFields & {
   normalizedName?: string;
   aliases?: string[];
   variant?: { packSize?: number; unit?: string } | null;
+  defaultUnit?: ShoppingUnit | null;
   category?: string;
   tags?: string[];
   lastPrice?: number;
@@ -664,6 +668,7 @@ export async function upsertShoppingCatalogItem(
         category,
         tags,
         lastPrice: input.price,
+        ...(input.defaultUnit !== undefined ? { defaultUnit: catalogDefaultUnit(input.defaultUnit) || null } : {}),
         assignedPlanItemId,
         assignedPlanItemName,
         assignedGroup: storedAssignedGroup as any,
@@ -709,6 +714,24 @@ export async function updateShoppingCatalogItem(uid: string, id: string, patch: 
       }) as any
     )
   );
+}
+
+/** Updates only the preference for future lists; never changes item identity or prices. */
+export async function setShoppingCatalogDefaultUnit(uid: string, id: string, unit: ShoppingUnit | '') {
+  if (!uid || !id) throw new Error('Choose a catalog item first.');
+  return updateDoc(doc(shoppingCatalogCol(uid), id), { defaultUnit: catalogDefaultUnit(unit) || null, updatedAt: serverTimestamp() });
+}
+
+/** Guarded backfill: fills a missing unit without overwriting a concurrent edit. */
+export async function fillMissingCatalogUnit(uid: string, id: string, unit: ShoppingUnit) {
+  if (!uid || !id || !catalogDefaultUnit(unit)) throw new Error('Choose a valid catalog unit.');
+  const ref = doc(shoppingCatalogCol(uid), id);
+  return runTransaction(db, async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists() || !docMatchesActiveScope(snap.data()) || snap.data().defaultUnit) return false;
+    tx.update(ref, { defaultUnit: unit, updatedAt: serverTimestamp() });
+    return true;
+  });
 }
 
 export async function deleteShoppingCatalogItem(uid: string, id: string) {
