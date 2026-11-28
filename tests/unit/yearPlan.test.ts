@@ -197,6 +197,16 @@ test('BUDG-46 yearBounds and budgetMonthProblems: create has no override and sta
   assert.equal(budgetMonthProblems({ dueDate: '2034-07-14', budgetInPeriodId: '2034-06' }, { dueDate: '2034-06-14', budgetInPeriodId: '2034-06' }).length, 1, 'saved derived-by-equality is not an override to keep');
 });
 
+test('BUDG-46 legacy override outside the window: title or cost edits pass, only a date change that stays out of reach blocks', () => {
+  const far = { dueDate: '2034-09-10', budgetInPeriodId: '2034-01' }; // 8 months before: legacy, outside -6/+1
+  assert.deepEqual(budgetMonthProblems({ ...far }, far), [], 'same date, same override (title or cost edit)');
+  const moved = budgetMonthProblems({ dueDate: '2034-09-12', budgetInPeriodId: '2034-01' }, far);
+  assert.equal(moved.length, 1, 'a date edit that leaves the override out of reach blocks');
+  assert.match(moved[0], /January 2034 is too far/);
+  assert.deepEqual(budgetMonthProblems({ dueDate: '2034-07-12', budgetInPeriodId: '2034-01' }, far), [], 'a date edit that brings it back into the window is fine');
+  assert.deepEqual(budgetMonthProblems({ dueDate: '2034-09-10' }, far), [], 'Use due month still clears it');
+});
+
 test('BUDG-46 closed month: linked blocked only when link or month is new/changed; copy', () => {
   const linkedIn = { annualCostId: 'exp-a', dueDate: '2034-03-10' };
   assert.equal(linkNeedsOpenMonth(linkedIn, null), true);

@@ -87,6 +87,8 @@ export function useSheet() {
       // BUDG-45: a focused combobox with its list open closes the list itself; the next Escape closes the sheet.
       const el = document.activeElement;
       if (el?.getAttribute('role') === 'combobox' && el.getAttribute('aria-expanded') === 'true') return;
+      // BUDG-46: an open inline calendar collapses itself first (the date picker handles that Escape); the next one closes the sheet.
+      if (el?.closest?.('[data-local-escape="open"]')) return;
       hideRef.current();
     };
     window.addEventListener('popstate', onPop);

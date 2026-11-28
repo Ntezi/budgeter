@@ -24,7 +24,7 @@ test('AC-2/AC-3/AC-4 New Budget: default, next, missing past, existing draft, lo
   // Next month: shown as "Creates <Month YYYY> · blank draft" before Create; double click creates one.
   await page.getByText(`${monthTitle(CUR)} · this month, draft exists`).click();
   await page.getByText(`${monthTitle(NEXT)} · next month`).click();
-  await expect(page.getByText(`Creates ${monthTitle(NEXT)} · blank draft`)).toBeVisible();
+  await expect(page.getByText(`Creates ${monthTitle(NEXT)} · new draft`)).toBeVisible();
   await shot(page, info, 'AC-2-new-budget-next-month');
   const before = (await listIds('periods')).length;
   await page.getByText(`Create ${monthTitle(NEXT)}`, { exact: true }).dblclick();
@@ -42,7 +42,7 @@ test('AC-2/AC-3/AC-4 New Budget: default, next, missing past, existing draft, lo
   await page.getByLabel('New month').click();
   await page.getByText(`${monthTitle(CUR)} · this month, draft exists`).click();
   await page.getByText(`${monthTitle(MISSING_PAST)} · missing`).click();
-  await expect(page.getByText(`Creates ${monthTitle(MISSING_PAST)} · blank draft`)).toBeVisible();
+  await expect(page.getByText(`Creates ${monthTitle(MISSING_PAST)} · new draft`)).toBeVisible();
   await shot(page, info, 'AC-2-new-budget-missing-past-month');
   await page.getByText(`Create ${monthTitle(MISSING_PAST)}`, { exact: true }).click();
   await page.waitForURL(new RegExp(`/budgets/${MISSING_PAST}`));

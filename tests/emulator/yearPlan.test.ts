@@ -299,6 +299,12 @@ test('BUDG-46 AC-2 edit: a derived date edit moves the month; an override is kep
   // kept override out of the window after a date edit: INVALID (never a silent fallback)
   await assert.rejects(edit(o, base46({ title: 'Override', dueDate: '2035-03-01', budgetInPeriodId: '2034-05' })), (e: any) => e.code === 'INVALID' && /too far/.test(e.message));
   assert.equal(JSON.stringify(plain(await get('yearItems', o))), snapBefore, 'unchanged after the refusals');
+  // legacy override already outside the window: a title or cost edit saves, a date edit that stays out of reach is INVALID
+  const far = await createLegacy(base46({ title: 'Far', dueDate: '2034-09-10', budgetInPeriodId: '2034-01' }));
+  await edit(far, base46({ title: 'Far renamed', dueDate: '2034-09-10', estimateMinor: 9900, budgetInPeriodId: '2034-01' }));
+  const farDoc = await get('yearItems', far);
+  assert.deepEqual([farDoc.title, farDoc.estimateMinor, farDoc.budgetInPeriodId], ['Far renamed', 9900, '2034-01']);
+  await assert.rejects(edit(far, base46({ title: 'Far renamed', dueDate: '2034-09-12', budgetInPeriodId: '2034-01' })), (e: any) => e.code === 'INVALID' && /too far/.test(e.message));
   // a new override on a derived item: INVALID
   await assert.rejects(edit(d, base46({ title: 'Derived', dueDate: '2034-08-02', budgetInPeriodId: '2034-07' })), (e: any) => e.code === 'INVALID');
   // Use due month clears the override (field deleted), month follows the due date

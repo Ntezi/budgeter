@@ -2,7 +2,7 @@
 // local emulators (start with `npm run web:emulators`). Seed: scripts/emulators/seed.year-plan.mjs.
 import { expect, test, type Page } from '@playwright/test';
 import { addMonthsToId, monthIdFromDate, monthTitle } from '../lib/rules/months';
-import { listIds, noPageScroll, reseed, shot, signIn } from './helpers';
+import { ensureYear, listIds, noPageScroll, pickDate, reseed, shot, signIn } from './helpers';
 
 const CUR = monthIdFromDate(new Date());
 const PREV = addMonthsToId(CUR, -1);
@@ -54,23 +54,23 @@ test('AC-2 add a dated item with estimate and Budget-in month, and a date-only i
   const guard = await signIn(page, info);
   await openYear(page);
   const before = await counts();
+  await ensureYear(page, Number(NEXT.slice(0, 4)));
   await page.getByText('Add dated item', { exact: true }).first().click();
   await page.getByLabel('Title').fill('Visa renewal');
-  await page.getByLabel('Due date').fill(`${NEXT}-20`);
-  await page.getByLabel('Estimate').fill('80');
-  await page.getByText(`${monthTitle(NEXT)} (due month)`, { exact: true }).first().click();
-  await page.getByText(monthTitle(CUR), { exact: true }).last().click();
+  await page.getByLabel('Expected cost (optional)').fill('80');
+  await pickDate(page, `${NEXT}-20`);
+  await expect(page.getByTestId('year-item-budget-note')).toContainText(`Budget in ${monthTitle(NEXT)}`);
   await shot(page, info, 'AC-2-add-dated-item-form');
   await page.getByText('Save', { exact: true }).click();
   await expect.poll(async () => (await listIds('yearItems')).find((r) => str(r, 'title') === 'Visa renewal')).toBeTruthy();
   const visa = (await listIds('yearItems')).find((r) => str(r, 'title') === 'Visa renewal');
   expect(str(visa, 'dueDate')).toBe(`${NEXT}-20`);
-  expect(str(visa, 'budgetInPeriodId')).toBe(CUR);
+  expect(str(visa, 'budgetInPeriodId')).toBeUndefined(); // BUDG-46: derived from the due date, no override
   expect(num(visa, 'estimateMinor')).toBe(8000);
 
   await page.getByText('Add dated item', { exact: true }).first().click();
   await page.getByLabel('Title').fill('Passport photo appointment');
-  await page.getByLabel('Due date').fill(`${NEXT}-05`);
+  await pickDate(page, `${NEXT}-05`);
   await page.getByText('Save', { exact: true }).click();
   await expect.poll(async () => (await listIds('yearItems')).find((r) => str(r, 'title') === 'Passport photo appointment')).toBeTruthy();
   const photo = (await listIds('yearItems')).find((r) => str(r, 'title') === 'Passport photo appointment');

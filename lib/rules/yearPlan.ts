@@ -3,6 +3,7 @@
 // to an existing DRAFT month whose id equals its Budget-in month.
 import { fromMinor, isMinor, toMinor } from '../money';
 import { isSafeId, linkedLineIdForExpense } from './defaultAccount';
+import { monthTitle } from './months';
 
 export type YearItemKind = 'EVENT' | 'EXPENSE';
 export type YearItemStatus = 'ACTIVE' | 'DONE' | 'CANCELLED' | 'PAUSED';
@@ -111,7 +112,8 @@ export function budgetMonthProblems(
     const b = input.budgetInPeriodId!;
     if (!saved) out.push('A new item budgets in its due month.');
     else if (budgetMonthMode(saved) !== 'OVERRIDE' || saved.budgetInPeriodId !== b) out.push('Budget-in month cannot be set to another month. Use the due month.');
-    else if (!overrideFits(b, input.dueDate)) out.push(`${b} is too far from the new date. Use due month or pick a closer date.`);
+    // A legacy override already outside the window must not block a title or cost edit: only a date change that leaves it out of reach blocks.
+    else if (input.dueDate !== saved.dueDate && !overrideFits(b, input.dueDate)) out.push(`${monthTitle(b)} is too far from the new date. Use due month or pick a closer date.`);
   }
   return out;
 }

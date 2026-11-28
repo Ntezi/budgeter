@@ -52,7 +52,7 @@ export function NewMonthSheet(p: Props) {
             );
           })}
         </View>
-        <Text className="text-xs text-muted-foreground dark:text-zinc-400">A new month starts blank. You can add your regular costs once it is open.</Text>
+        <Text className="text-xs text-muted-foreground dark:text-zinc-400">A new month includes the year-plan items of that month that have an expected cost, once, as planned expenses. Reminders are left out.</Text>
         {p.error ? <Text className="text-sm text-destructive dark:text-red-300">{p.error}</Text> : null}
       </View>
     </AppSheet>

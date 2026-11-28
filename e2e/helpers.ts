@@ -94,3 +94,28 @@ export async function listAction(page: Page, label: string) {
   await expect(sheet).toBeVisible();
   await sheet.getByText(label, { exact: true }).click();
 }
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** BUDG-46: selects the plan year in Year view (the sheet's picker is bound to it). */
+export async function ensureYear(page: Page, year: number) {
+  const trigger = page.getByTestId('year-plan-view').getByText(/^20\d\d$/).first();
+  if ((await trigger.textContent()) === String(year)) return;
+  await trigger.click();
+  await page.getByText(String(year), { exact: true }).last().click();
+  await expect(page.getByTestId('year-plan-view').getByText(`${year} by month`)).toBeVisible();
+}
+
+/** BUDG-46: picks a day in the open Add/Edit year item sheet through the inline calendar (month buttons, then the day). */
+export async function pickDate(page: Page, iso: string) {
+  if (!(await page.getByTestId('year-item-date-panel').isVisible())) await page.getByTestId('year-item-date-button').click();
+  const month = page.getByTestId('year-item-date-month');
+  const want = Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1;
+  for (let i = 0; i < 14; i += 1) {
+    const [name, y] = ((await month.textContent()) ?? '').split(' ');
+    const have = Number(y) * 12 + MONTH_NAMES.indexOf(name);
+    if (have === want) break;
+    await page.getByTestId(have < want ? 'year-item-date-next' : 'year-item-date-prev').click();
+  }
+  await page.getByTestId(`year-item-date-day-${iso}`).click();
+}

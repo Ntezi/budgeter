@@ -7,6 +7,7 @@ import { AppButton } from '@/components/ui/AppButton';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppModal } from '@/components/ui/AppModal';
 import { DropdownField } from '@/components/ui/DropdownField';
+import { DatePickerField } from '@/components/plan/DatePickerField';
 import type { Account } from '@/lib/repo/accounts';
 import type { ExpenseItem } from '@/lib/repo/expenses';
 import { APP_CURRENCY } from '@/lib/repo/planLines';
@@ -17,14 +18,15 @@ import { fmtMoney } from '@/lib/format';
 import { PLAN_GROUP_OPTIONS } from '@/lib/groups';
 import { monthTitle } from '@/lib/rules/months';
 import { suggestionForSource } from '@/lib/rules/defaultAccount';
-import { budgetInChoices, budgetInOf, linkNeedsOpenMonth, suggestAnnualCosts, validateYearItem, type PreviewRow, type YearGroup, type YearItemInput, type YearItemStatus } from '@/lib/rules/yearPlan';
+import { budgetInOf, budgetMonthMode, budgetMonthProblems, closedMonthLinkedError, closedMonthUnlinkedNote, isDateOnly, linkNeedsOpenMonth, suggestAnnualCosts, validateYearItem, yearBounds, type PreviewRow, type YearGroup, type YearItemInput, type YearItemStatus } from '@/lib/rules/yearPlan';
 
 type Props = {
   uid: string;
   open: boolean;
   onClose: () => void;
   item: YearItemRow | null;
-  defaultDueDate: string;
+  /** Plan year chosen in Year view: new items can only be dated inside it. */
+  planYear: number;
   accounts: Account[];
   expenses: ExpenseItem[];
   /** Months that exist ('DECIDED' = closed); lets a linked item avoid a closed Budget-in month. */
@@ -38,10 +40,12 @@ const STATUS_OPTIONS = [
   { label: 'Paused', value: 'PAUSED' },
 ];
 
-export function YearItemForm({ uid, open, onClose, item, defaultDueDate, accounts, expenses, periods = [] }: Props) {
+export function YearItemForm({ uid, open, onClose, item, planYear, accounts, expenses, periods = [] }: Props) {
   const [title, setTitle] = useState('');
   const [dueDate, setDueDate] = useState('');
-  const [budgetIn, setBudgetIn] = useState('');
+  // BUDG-46: only a saved legacy override is kept (and cleared with "Use due month"); there is no Budget-in picker.
+  const [keepOverride, setKeepOverride] = useState('');
+  const [pickerKey, setPickerKey] = useState(0);
   const [estimate, setEstimate] = useState('');
   const [group, setGroup] = useState<string>('NEED');
   const [categoryId, setCategoryId] = useState('');
@@ -60,8 +64,9 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
   useEffect(() => {
     if (!open) return;
     setTitle(item?.title ?? '');
-    setDueDate(item?.dueDate ?? defaultDueDate);
-    setBudgetIn(item?.budgetInPeriodId ?? '');
+    setDueDate(item?.dueDate ?? '');
+    setKeepOverride(item && budgetMonthMode(item) === 'OVERRIDE' ? String(item.budgetInPeriodId) : '');
+    setPickerKey((n) => n + 1);
     setEstimate(minorToInput(item?.estimateMinor));
     setGroup(item?.group ?? 'NEED');
     setCategoryId(item?.sourceExpenseItemId ?? '');
@@ -74,12 +79,10 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
     setError('');
     setPreview(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, item?.id, defaultDueDate]);
+  }, [open, item?.id, planYear]);
 
-  const monthOptions = useMemo(
-    () => budgetInChoices(dueDate).map((pid) => ({ value: pid, label: pid === dueDate.slice(0, 7) ? `${monthTitle(pid)} (due month)` : monthTitle(pid) })),
-    [dueDate]
-  );
+  const bounds = yearBounds(item && isDateOnly(item.dueDate) ? Number(item.dueDate.slice(0, 4)) : planYear);
+  const dueOk = isDateOnly(dueDate) && dueDate >= bounds.min && dueDate <= bounds.max;
   const category = expenses.find((row) => row.id === categoryId) ?? null;
   const suggestion = suggestionForSource(category, accounts, APP_CURRENCY);
   const accountOptions = [
@@ -94,7 +97,7 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
   );
   const listId = 'year-item-suggestions-list';
   const optionId = (id: string) => `year-item-suggestion-opt-${id}`;
-  const budgetInPid = budgetIn && budgetInChoices(dueDate.trim()).includes(budgetIn) ? budgetIn : dueDate.trim().slice(0, 7);
+  const budgetInPid = dueOk ? keepOverride || dueDate.slice(0, 7) : '';
   const budgetInRow = periods.find((row) => row.id === budgetInPid);
   const budgetInStatus = budgetInRow ? budgetInRow.status ?? 'DRAFT' : undefined;
 
@@ -168,7 +171,7 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
       title: title.trim(),
       kind: parsed.minor ? 'EXPENSE' : 'EVENT',
       dueDate: dueDate.trim(),
-      budgetInPeriodId: budgetIn && budgetInChoices(dueDate.trim()).includes(budgetIn) ? budgetIn : dueDate.trim().slice(0, 7),
+      budgetInPeriodId: keepOverride || undefined,
       estimateMinor: parsed.minor ?? undefined,
       group: group as YearGroup,
       sourceExpenseItemId: categoryId || undefined,
@@ -177,9 +180,11 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
       status: status as YearItemStatus,
       note: item?.note,
     };
-    const errors = validateYearItem(input);
+    const errors: string[] = [];
+    if (!dueOk) errors.push(dueDate ? `Pick a day in ${bounds.min.slice(0, 4)}.` : 'Choose a due date.');
+    else errors.push(...validateYearItem(input), ...budgetMonthProblems(input, item, item ? undefined : planYear));
     if (!errors.length && budgetInStatus === 'DECIDED' && linkNeedsOpenMonth(input, item)) {
-      errors.push(`${monthTitle(budgetInOf(input))} is closed. Choose another month.`);
+      errors.push(closedMonthLinkedError(monthTitle(budgetInOf(input))));
     }
     if (errors.length) {
       setError(errors.join(' '));
@@ -241,6 +246,37 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
     } finally {
       setBusy(false);
     }
+  }
+
+  // One read-only line under the date; no dropdown. Shown when money lands in a budget (an expected cost) or a legacy override exists.
+  const hasCost = estimate.trim() !== '' && !parseMinorInput(estimate).error;
+  let budgetLine: React.ReactNode = null;
+  if (dueOk && keepOverride) {
+    budgetLine = (
+      <View className="flex-row flex-wrap items-center gap-2">
+        <Text nativeID="year-item-budget-note" testID="year-item-budget-note" aria-live="polite" className="min-w-0 shrink text-xs text-muted-foreground dark:text-zinc-400">
+          {`Budget in ${monthTitle(keepOverride)}. You chose this earlier; it is due in ${monthTitle(dueDate.slice(0, 7))}.`}
+        </Text>
+        <AppButton label="Use due month" variant="ghost" size="touch" onPress={() => setKeepOverride('')} testID="year-item-use-due-month" />
+      </View>
+    );
+  } else if (dueOk && hasCost) {
+    const label = monthTitle(budgetInPid);
+    const closed = budgetInStatus === 'DECIDED';
+    budgetLine = (
+      <Text
+        nativeID="year-item-budget-note"
+        testID="year-item-budget-note"
+        aria-live="polite"
+        className={closed ? 'text-xs text-amber-700 dark:text-amber-300' : 'text-xs text-muted-foreground dark:text-zinc-400'}
+      >
+        {closed
+          ? closedMonthUnlinkedNote(label)
+          : budgetInStatus
+            ? `Budget in ${label}. That month has started; add it from its draft.`
+            : `Budget in ${label}. Added when that month starts.`}
+      </Text>
+    );
   }
 
   const hasUpdates = Boolean(preview?.some((r) => r.action === 'update'));
@@ -337,27 +373,39 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
               </View>
             ) : null}
           </View>
-          <View className="z-20 flex-col gap-3 md:flex-row">
-            <View className="gap-1 md:flex-1">
-              <Text className="text-sm font-medium text-foreground dark:text-zinc-50">Due date</Text>
-              <AppInput className="" value={dueDate} onChangeText={setDueDate} placeholder="YYYY-MM-DD" accessibilityLabel="Due date" maxLength={10} />
-            </View>
-            <View className="z-20 gap-1 md:flex-1">
-              <Text className="text-sm font-medium text-foreground dark:text-zinc-50">Budget in</Text>
-              <DropdownField
-                value={budgetIn || dueDate.slice(0, 7)}
-                options={monthOptions}
-                onChange={setBudgetIn}
-                placeholder="Due month"
-                menuStrategy="inline" triggerClassName="h-11 lg:h-9"
-                menuClassName="max-h-44"
-                disabled={!monthOptions.length}
-              />
-            </View>
+          <View className="gap-1">
+            <Text className="text-sm font-medium text-foreground dark:text-zinc-50">Due date</Text>
+            <DatePickerField
+              key={pickerKey}
+              value={dueDate}
+              onChange={(iso) => {
+                setDueDate(iso);
+                setError('');
+              }}
+              min={bounds.min}
+              max={bounds.max}
+              planYear={Number(bounds.min.slice(0, 4))}
+              startExpanded={!item}
+              describedBy={budgetLine ? 'year-item-budget-note' : undefined}
+              testID="year-item-date"
+            />
+            {budgetLine}
           </View>
           <View className="gap-1">
-            <Text className="text-sm font-medium text-foreground dark:text-zinc-50">Estimate (leave empty for date only)</Text>
-            <AppInput className="" value={estimate} onChangeText={setEstimate} placeholder="Date only" keyboardType="decimal-pad" accessibilityLabel="Estimate" />
+            <Text className="text-sm font-medium text-foreground dark:text-zinc-50">Expected cost (optional)</Text>
+            <AppInput
+              className=""
+              value={estimate}
+              onChangeText={setEstimate}
+              placeholder="Reminder only"
+              keyboardType="decimal-pad"
+              accessibilityLabel="Expected cost (optional)"
+              testID="year-item-cost"
+              {...({ 'aria-describedby': 'year-item-cost-help' } as object)}
+            />
+            <Text nativeID="year-item-cost-help" testID="year-item-cost-help" className="text-xs text-muted-foreground dark:text-zinc-400">
+              A rough amount adds a planned expense to that month; leave it blank for a reminder only.
+            </Text>
           </View>
           {estimate.trim() ? (
             <>
@@ -393,15 +441,6 @@ export function YearItemForm({ uid, open, onClose, item, defaultDueDate, account
               <DropdownField value={status} options={STATUS_OPTIONS} onChange={setStatus} menuStrategy="inline" triggerClassName="h-11 lg:h-9" />
             </View>
           ) : null}
-          {annualCostId ? (
-            <Text className="text-xs text-muted-foreground" testID="year-item-budget-note">
-              {budgetInStatus && budgetInStatus !== 'DECIDED'
-                ? `${monthTitle(budgetInPid)} is already active. Add it from that month's draft.`
-                : `Added to ${monthTitle(budgetInPid)} when that month starts.`}
-            </Text>
-          ) : (
-            <Text className="text-xs text-muted-foreground">Nothing is added to a month until you add it from that month&apos;s draft.</Text>
-          )}
           {error ? <Text className="text-xs text-red-600 dark:text-red-300">{error}</Text> : null}
           <View className="flex-row flex-wrap justify-end gap-2">
             <AppButton label="Cancel" variant="outline" size="touch" onPress={onClose} />

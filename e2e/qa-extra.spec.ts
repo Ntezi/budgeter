@@ -54,7 +54,7 @@ test('Q year rollover: December to January in the New month sheet; missing month
   expect(jan, `January 2027 offered, got ${labels.join(' | ')}`).toBeTruthy();
   const before = (await listIds('periods')).length;
   await sheet.getByRole('radio', { name: /January 2027/ }).click();
-  await expect(page.getByText('Creates January 2027 · blank draft')).toBeVisible();
+  await expect(page.getByText('Creates January 2027 · new draft')).toBeVisible();
   await shot(page, info, 'Q-rollover-dec-to-jan');
   expect((await listIds('periods')).length, 'choosing creates nothing').toBe(before);
   await page.getByText('Create January 2027', { exact: true }).click();

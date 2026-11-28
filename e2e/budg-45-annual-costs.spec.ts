@@ -3,7 +3,7 @@
 // (npm run web:emulators). Seed: scripts/emulators/seed-budg45.mjs (synthetic annual costs).
 import { expect, test, type Page } from '@playwright/test';
 import { addMonthsToId, monthIdFromDate, monthTitle } from '../lib/rules/months';
-import { expectSheetClosesFromAnywhere, listIds, reseed, shot, signIn } from './helpers';
+import { ensureYear, expectSheetClosesFromAnywhere, listIds, pickDate, reseed, shot, signIn } from './helpers';
 
 const CUR = monthIdFromDate(new Date());
 const BUDGET_IN = addMonthsToId(CUR, 1); // absent in the seed: starting it activates it
@@ -24,6 +24,7 @@ async function openForm(page: Page) {
   await page.goto('/budgets');
   await page.getByText('Year', { exact: true }).first().click();
   await expect(page.getByTestId('year-plan-view')).toBeVisible();
+  await ensureYear(page, Number(BUDGET_IN.slice(0, 4))); // BUDG-46: the date picker is bound to the plan year
   await page.getByText('Add dated item', { exact: true }).first().click();
   await expect(page.getByTestId('year-item-sheet')).toBeVisible();
 }
@@ -134,10 +135,8 @@ test('AC-4 pick a fixture annual cost, Budget in differs from due, activation ad
   // Freeform item budgeted in the same month: must never be activated.
   await openForm(page);
   await page.getByLabel('Title').fill('Birthday cake');
-  await page.getByLabel('Due date').fill(`${DUE}-10`);
-  await page.getByLabel('Estimate').fill('25');
-  await page.getByText(`${monthTitle(DUE)} (due month)`, { exact: true }).first().click();
-  await page.getByText(monthTitle(BUDGET_IN), { exact: true }).last().click();
+  await pickDate(page, `${BUDGET_IN}-10`); // BUDG-46: the budget month follows the due date (no Budget-in dropdown)
+  await page.getByLabel('Expected cost (optional)').fill('25');
   await page.getByText('Save', { exact: true }).click();
   await expect.poll(() => itemByTitle('Birthday cake')).toBeTruthy();
 
@@ -148,10 +147,8 @@ test('AC-4 pick a fixture annual cost, Budget in differs from due, activation ad
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('year-item-linked')).toBeVisible();
-  await page.getByLabel('Due date').fill(`${DUE}-15`);
-  await page.getByText(`${monthTitle(DUE)} (due month)`, { exact: true }).first().click();
-  await page.getByText(monthTitle(BUDGET_IN), { exact: true }).last().click();
-  await expect(page.getByTestId('year-item-budget-note')).toContainText(`Added to ${monthTitle(BUDGET_IN)} when that month starts.`);
+  await pickDate(page, `${BUDGET_IN}-15`);
+  await expect(page.getByTestId('year-item-budget-note')).toContainText(`Budget in ${monthTitle(BUDGET_IN)}. Added when that month starts.`);
   await shot(page, info, 'BUDG-45-budget-in-form');
   await page.getByText('Save', { exact: true }).click();
   await expect.poll(() => itemByTitle('Passport renewal')).toBeTruthy();
@@ -159,9 +156,9 @@ test('AC-4 pick a fixture annual cost, Budget in differs from due, activation ad
   expect(str(item, 'annualCostId')).toBe('exp-passport');
   expect(str(item, 'sourceExpenseItemId')).toBe('exp-passport');
   expect(str(item, 'budgetInPeriodId')).toBe(BUDGET_IN);
-  expect(str(item, 'dueDate')).toBe(`${DUE}-15`);
+  expect(str(item, 'dueDate')).toBe(`${BUDGET_IN}-15`);
   expect(num(item, 'estimateMinor')).toBe(12000);
-  expect(BUDGET_IN).not.toBe(DUE);
+
 
   // Pending: warning chip plus Linked badge; nothing written yet.
   const row = page.getByTestId(`year-item-${item.id}`).first();
@@ -246,9 +243,7 @@ test('Addendum v2: two items on one annual cost and one Budget-in month give one
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
     await titleInput(page).fill(name);
-    await page.getByLabel('Due date').fill(`${DUE}-15`);
-    await page.getByText(`${monthTitle(DUE)} (due month)`, { exact: true }).first().click();
-    await page.getByText(monthTitle(BUDGET_IN), { exact: true }).last().click();
+    await pickDate(page, `${BUDGET_IN}-15`);
     await page.getByText('Save', { exact: true }).click();
     await expect.poll(() => itemByTitle(name)).toBeTruthy();
   }
