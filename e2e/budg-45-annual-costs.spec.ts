@@ -21,6 +21,8 @@ const itemByTitle = async (title: string) => (await listIds('yearItems')).find((
 const lineIds = async (pid: string) => (await listIds('periods', pid, 'planItems')).map((r) => r.id).sort();
 
 async function openForm(page: Page) {
+  // a just-saved sheet closes with a history step: let it finish so goto is not aborted
+  if (page.url().startsWith('http')) await expect(page.getByTestId('year-item-sheet')).toHaveCount(0);
   await page.goto('/budgets');
   await page.getByText('Year', { exact: true }).first().click();
   await expect(page.getByTestId('year-plan-view')).toBeVisible();
@@ -73,7 +75,7 @@ test('AC-2 suggestions: type, arrows and Enter pick, link by id, duplicates, pau
   await expect(title).toHaveValue('Passport renewal');
   await expect(title).toBeFocused();
   await expect(page.getByTestId('year-item-linked')).toContainText('Linked to annual cost: Passport renewal');
-  await expect(page.getByLabel('Estimate')).toHaveValue('120.00');
+  await expect(page.getByLabel('Expected cost (optional)')).toHaveValue('120.00');
   // Linked: the Category dropdown is hidden; typing keeps the link.
   await expect(page.getByText('Category', { exact: true })).toHaveCount(0);
   await title.pressSequentially(', child');
@@ -83,7 +85,7 @@ test('AC-2 suggestions: type, arrows and Enter pick, link by id, duplicates, pau
   await page.getByTestId('year-item-unlink').click();
   await expect(page.getByTestId('year-item-linked')).toHaveCount(0);
   await expect(title).toHaveValue('Passport renewal, child');
-  await expect(page.getByLabel('Estimate')).toHaveValue('120.00');
+  await expect(page.getByLabel('Expected cost (optional)')).toHaveValue('120.00');
 
   // Duplicates: both rows, told apart by amount; paused shows after, tagged.
   await title.fill('');
@@ -155,7 +157,7 @@ test('AC-4 pick a fixture annual cost, Budget in differs from due, activation ad
   const item = (await itemByTitle('Passport renewal'))!;
   expect(str(item, 'annualCostId')).toBe('exp-passport');
   expect(str(item, 'sourceExpenseItemId')).toBe('exp-passport');
-  expect(str(item, 'budgetInPeriodId')).toBe(BUDGET_IN);
+  expect(str(item, 'budgetInPeriodId')).toBeUndefined(); // BUDG-46: derived from the due date, no stored override
   expect(str(item, 'dueDate')).toBe(`${BUDGET_IN}-15`);
   expect(num(item, 'estimateMinor')).toBe(12000);
 
@@ -172,12 +174,13 @@ test('AC-4 pick a fixture annual cost, Budget in differs from due, activation ad
   await page.goto('/recurring');
   await page.getByRole('button', { name: `Start ${monthTitle(BUDGET_IN)}` }).click();
   await expect(page).toHaveURL(new RegExp(`/budgets/${BUDGET_IN}`));
-  await expect.poll(async () => (await lineIds(BUDGET_IN)).filter((id) => id.startsWith('year_')).length).toBe(1);
+  await expect.poll(async () => (await lineIds(BUDGET_IN)).filter((id) => id.startsWith('year_')).length).toBe(2); // BUDG-46 AC-5: the freeform estimate item lands too
   // Repeats still seeds its lines right after the month is created.
   await expect.poll(async () => (await lineIds(BUDGET_IN)).some((id) => id.startsWith('recbudget_plan_'))).toBe(true);
   const ids = await lineIds(BUDGET_IN);
   expect(ids).toContain(`year_${item.id}`);
-  expect(ids.some((id) => id.startsWith('year_') && id !== `year_${item.id}`)).toBe(false); // freeform not activated
+  const freeform = await itemByTitle('Birthday cake');
+  expect(ids.filter((id) => id.startsWith('year_')).sort()).toEqual([`year_${freeform!.id}`, `year_${item.id}`].sort()); // BUDG-46: unlinked estimate items are included once
   const line = (await listIds('periods', BUDGET_IN, 'planItems')).find((r) => r.id === `year_${item.id}`)!;
   expect(num(line, 'amount')).toBe(120);
   expect(str(line, 'sourceId')).toBe(item.id);
@@ -190,8 +193,8 @@ test('AC-4 pick a fixture annual cost, Budget in differs from due, activation ad
   await expect(page).toHaveURL(new RegExp(`/budgets/${BUDGET_IN}`));
   await page.reload();
   await expect(page).toHaveURL(new RegExp(`/budgets/${BUDGET_IN}`));
-  expect((await lineIds(BUDGET_IN)).filter((id) => id.startsWith('year_'))).toEqual([`year_${item.id}`]);
-  expect((await listIds('periods', BUDGET_IN, 'yearDecisions')).map((d) => d.id)).toEqual([item.id]);
+  expect((await lineIds(BUDGET_IN)).filter((id) => id.startsWith('year_')).sort()).toEqual([`year_${freeform!.id}`, `year_${item.id}`].sort());
+  expect((await listIds('periods', BUDGET_IN, 'yearDecisions')).map((d) => d.id).sort()).toEqual([freeform!.id, item.id].sort());
 
   // Other months untouched: current month lines identical, due month never created.
   expect(await lineIds(CUR)).toEqual(curBefore);
@@ -229,7 +232,7 @@ test.describe('touch pick', () => {
     await titleInput(page).pressSequentially('pass');
     await page.getByTestId('year-item-suggestion-exp-passport').tap();
     await expect(page.getByTestId('year-item-linked')).toContainText('Passport renewal');
-    await expect(page.getByLabel('Estimate')).toHaveValue('120.00');
+    await expect(page.getByLabel('Expected cost (optional)')).toHaveValue('120.00');
     guard.assertOnlyLoopback();
   });
 });
@@ -246,6 +249,7 @@ test('Addendum v2: two items on one annual cost and one Budget-in month give one
     await pickDate(page, `${BUDGET_IN}-15`);
     await page.getByText('Save', { exact: true }).click();
     await expect.poll(() => itemByTitle(name)).toBeTruthy();
+    await expect(page.getByTestId('year-item-sheet')).toHaveCount(0);
   }
   await page.goto('/recurring');
   await page.getByRole('button', { name: `Start ${monthTitle(BUDGET_IN)}` }).click();

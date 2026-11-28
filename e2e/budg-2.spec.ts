@@ -137,8 +137,8 @@ test('AC-6 edit after inclusion previews draft lines; locked month unchanged; to
   await openYear(page);
   await expect(page.getByText(`In ${monthTitle(CUR)} budget`).first()).toBeVisible();
   await page.getByRole('button', { name: 'Edit Car insurance renewal' }).first().click();
-  await expect(page.getByLabel('Estimate')).toHaveValue('360.00'); // form loaded before typing
-  await page.getByLabel('Estimate').fill('400');
+  await expect(page.getByLabel('Expected cost (optional)')).toHaveValue('360.00'); // form loaded before typing
+  await page.getByLabel('Expected cost (optional)').fill('400');
   await page.getByText('Save', { exact: true }).click();
   const preview = page.getByTestId('year-edit-preview');
   await expect(preview).toContainText(monthTitle(CUR));
@@ -155,8 +155,8 @@ test('AC-6 edit after inclusion previews draft lines; locked month unchanged; to
     await page.getByText(PREV.slice(0, 4), { exact: true }).last().click();
   }
   await page.getByRole('button', { name: 'Edit School fees' }).first().click();
-  await expect(page.getByLabel('Estimate')).toHaveValue('200.00');
-  await page.getByLabel('Estimate').fill('250');
+  await expect(page.getByLabel('Expected cost (optional)')).toHaveValue('200.00');
+  await page.getByLabel('Expected cost (optional)').fill('250');
   await page.getByText('Save', { exact: true }).click();
   await expect(page.getByTestId('year-edit-preview')).toContainText('Locked · stays');
   await shot(page, info, 'AC-6-locked-month-unchanged-preview');
