@@ -125,6 +125,8 @@ export function YearPlanView({ uid, periods }: Props) {
   // Keep all 12 months. Months with items, or the default month, start open.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const defaultMonth = year === thisYear ? today.slice(0, 7) : `${year}-01`;
+  const [visibleMonthsYear, setVisibleMonthsYear] = useState<number | null>(null);
+  const monthsOpen = visibleMonthsYear === year;
 
   function editDraft(key: string, text: string, baseRevision: number) {
     setDrafts((d) => ({ ...d, [key]: { text, base: d[key]?.base ?? baseRevision } }));
@@ -204,7 +206,7 @@ export function YearPlanView({ uid, periods }: Props) {
     <View className="gap-4" testID="year-plan-view">
       <View className="flex-row flex-wrap items-center justify-between gap-2">
         <View className="z-20 w-32">
-          <DropdownField value={String(year)} options={yearOptions} onChange={(v) => setYear(Number(v))} menuStrategy="inline" triggerClassName="h-11 lg:h-9" />
+          <DropdownField value={String(year)} options={yearOptions} onChange={(v) => { setYear(Number(v)); setVisibleMonthsYear(null); }} menuStrategy="inline" triggerClassName="h-11 lg:h-9" />
         </View>
         <AppButton label="Add dated item" size="touch" onPress={(e) => openForm(null, e)} />
       </View>
@@ -219,7 +221,11 @@ export function YearPlanView({ uid, periods }: Props) {
       </View>
 
       <View className="gap-2" testID="year-months">
-        <Text className="px-1 text-sm font-semibold text-foreground dark:text-zinc-50">{`${year} by month`}</Text>
+        <Pressable accessibilityRole="button" aria-expanded={monthsOpen} testID="year-months-toggle" onPress={() => setVisibleMonthsYear(monthsOpen ? null : year)} className="min-h-11 flex-row items-center justify-between rounded-xl border border-border bg-card px-4 dark:border-zinc-800 dark:bg-zinc-900">
+          <Text className="text-sm font-semibold text-foreground dark:text-zinc-50">{`${year} by month`}</Text>
+          <MaterialCommunityIcons name={monthsOpen ? "chevron-up" : "chevron-down"} size={20} color="#717182" />
+        </Pressable>
+        {monthsOpen ? (
         <View className="overflow-hidden rounded-xl border border-border bg-card dark:border-zinc-800 dark:bg-zinc-900">
           {Object.entries(byMonth)
             .map(([pid, rows], i) => {
@@ -247,6 +253,7 @@ export function YearPlanView({ uid, periods }: Props) {
             <Text className="px-4 py-4 text-xs text-muted-foreground dark:text-zinc-400">Add dates you must not forget, like renewals.</Text>
           ) : null}
         </View>
+        ) : null}
       </View>
       <AppCard className="gap-2">
         <Text className="text-sm font-semibold text-foreground dark:text-zinc-50">{`Outline ${year}`}</Text>
