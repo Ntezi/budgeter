@@ -134,6 +134,14 @@ test('Yearly outline saves by year; monthly goals are absent', async ({ page }, 
   await openYear(page);
   const field = page.getByLabel(`Outline ${Y}`, { exact: true });
   await expect(field).toBeEditable();
+  await expect(page.locator(`[data-testid^="year-month-${Y}-"]`)).toHaveCount(12);
+  for (const month of ['01', '02']) {
+    const row = page.getByTestId(`year-month-${Y}-${month}`);
+    const toggle = row.getByRole('button').first();
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(row.locator('textarea')).toHaveCount(0);
+  }
   await expect(page.locator('[data-testid^="month-goals-"]')).toHaveCount(0);
   const goal = 'Pay down the card\nStart the annual savings plan';
   await field.fill(goal);

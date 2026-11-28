@@ -122,8 +122,9 @@ export function YearPlanView({ uid, periods }: Props) {
   const totals = useMemo(() => yearTotals(yearItems, lines), [yearItems, lines]);
   const freeMonths = Object.entries(byMonth).filter(([, rows]) => !rows.length).map(([pid]) => MONTHS_SHORT[Number(pid.slice(5)) - 1]);
 
-  // Only months with dated items need an expandable row.
+  // Keep all 12 months. Months with items, or the default month, start open.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const defaultMonth = year === thisYear ? today.slice(0, 7) : `${year}-01`;
 
   function editDraft(key: string, text: string, baseRevision: number) {
     setDrafts((d) => ({ ...d, [key]: { text, base: d[key]?.base ?? baseRevision } }));
@@ -221,9 +222,8 @@ export function YearPlanView({ uid, periods }: Props) {
         <Text className="px-1 text-sm font-semibold text-foreground dark:text-zinc-50">{`${year} by month`}</Text>
         <View className="overflow-hidden rounded-xl border border-border bg-card dark:border-zinc-800 dark:bg-zinc-900">
           {Object.entries(byMonth)
-            .filter(([, rows]) => rows.length > 0)
             .map(([pid, rows], i) => {
-              const isClosed = toggled[pid] === false;
+              const isClosed = !(toggled[pid] ?? (rows.length > 0 || pid === defaultMonth));
               const sum = rows.reduce((acc, r) => acc + (hasEstimate(r) ? fromMinor(r.estimateMinor!) : 0), 0);
               return (
                 <View key={pid} className={i > 0 ? 'border-t border-border dark:border-zinc-800' : undefined} testID={`year-month-${pid}`}>
@@ -234,10 +234,12 @@ export function YearPlanView({ uid, periods }: Props) {
                     className="min-h-11 lg:min-h-9 flex-row items-center gap-3 px-4"
                   >
                     <Text className="min-w-0 flex-1 text-sm font-semibold text-foreground dark:text-zinc-50" numberOfLines={1}>{monthTitle(pid)}</Text>
-                    <Text className="shrink-0 text-xs text-muted-foreground dark:text-zinc-400">{`${rows.length} ${rows.length === 1 ? 'item' : 'items'} · ${fmtMoney(sum)}`}</Text>
+                    <Text className="shrink-0 text-xs text-muted-foreground dark:text-zinc-400">{`${rows.length ? `${rows.length} ${rows.length === 1 ? 'item' : 'items'} · ${fmtMoney(sum)}` : 'No items'}`}</Text>
                     <MaterialCommunityIcons name={isClosed ? 'chevron-down' : 'chevron-up'} size={20} color="#717182" />
                   </Pressable>
-                  {isClosed ? null : rows.map((item) => renderItem(item))}
+                  {isClosed ? null : rows.length ? rows.map((item) => renderItem(item)) : (
+                    <Text className="border-t border-border px-4 py-2.5 text-xs text-muted-foreground dark:border-zinc-800 dark:text-zinc-400">No dated items.</Text>
+                  )}
                 </View>
               );
             })}
