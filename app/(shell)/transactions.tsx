@@ -1,3 +1,4 @@
+import { activityLabels } from '@/lib/rules/activityLabels';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { localDateISO } from '@/lib/rules/postingMonth';
@@ -610,18 +611,19 @@ export default function TransactionsScreen() {
         <View className="gap-4" testID="activity-list">
           {dayGroups.map(([day, rows]) => (
             <ListGroup key={day} title={day === localDateISO() ? 'Today' : day}>
-              {rows.map((row) => (
-                <ListRow
+              {rows.map((row) => {
+                const label = activityLabels(row, "No name");
+                return <ListRow
                   key={row.id}
                   testID={`activity-row-${row.id}`}
-                  title={row.name || 'No name'}
-                  sub={[groupWord(row.group), accountNameById.get(String((row as any).paidFromAccountId || '')), row.shoppingListName ? 'Shopping' : null, (row as any).receiptId || (row as any).receiptIds?.length ? 'Receipt' : null]
+                  title={label.title}
+                  sub={[label.budgetLine, groupWord(row.group), accountNameById.get(String((row as any).paidFromAccountId || '')), row.shoppingListName ? 'Shopping' : null, (row as any).receiptId || (row as any).receiptIds?.length ? 'Receipt' : null]
                     .filter(Boolean)
                     .join(' · ')}
                   amount={fmtMoney(transactionSignedBudgetAmount(row))}
                   onPress={() => row.id && openMobileDetail(row.id)}
-                />
-              ))}
+                />;
+              })}
             </ListGroup>
           ))}
         </View>

@@ -13,6 +13,7 @@ type Props = {
   options: Option[];
   onChange: (value: string) => void;
   placeholder?: string;
+  accessibilityLabel?: string;
   disabled?: boolean;
   className?: string;
   menuClassName?: string;
@@ -25,6 +26,7 @@ export function DropdownField({
   options,
   onChange,
   placeholder,
+  accessibilityLabel,
   disabled,
   className,
   menuClassName,
@@ -54,6 +56,9 @@ export function DropdownField({
   return (
     <View ref={rootRef} className={cn('relative', className)}>
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel ? [accessibilityLabel, label].filter(Boolean).join(": ") : undefined}
+        aria-expanded={open}
         className={cn(
           'h-9 flex-row items-center justify-between rounded-md border border-border bg-input px-3 dark:border-zinc-700 dark:bg-zinc-800/80',
           disabled && 'opacity-50',

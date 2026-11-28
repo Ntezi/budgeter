@@ -6,6 +6,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { ListGroup, ListRow } from '@/components/patterns/ListRow';
 import { AppButton } from '@/components/ui/AppButton';
 import type { Tx } from '@/lib/repo/transactions';
+import { activityLabels } from '@/lib/rules/activityLabels';
 import { fmtMoney } from '@/lib/format';
 import { monthTitle } from '@/lib/rules/months';
 import { accountFigures, accountHint } from '@/lib/view-models/accountFigures';
@@ -97,7 +98,10 @@ export function AccountDetail({ vm, pid, closed, transactions, onBack, onMove, o
 
       <ListGroup title="Recent activity" testID="account-recent">
         {recent.length ? (
-          recent.map((t) => <ListRow key={t.id} title={t.type === 'TRANSFER' ? 'Moved money' : t.name || 'Expense'} sub={t.date} amount={fmtMoney(signed(t))} />)
+          recent.map((t) => {
+            const label = activityLabels(t);
+            return <ListRow key={t.id} title={label.title} sub={[t.date, label.budgetLine].filter(Boolean).join(' · ')} amount={fmtMoney(signed(t))} />;
+          })
         ) : (
           <ListRow title={`Nothing in ${monthName} yet`} />
         )}
