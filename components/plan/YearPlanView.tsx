@@ -15,7 +15,7 @@ import { useSheet } from '@/components/patterns/AppSheet';
 import { watchAccounts, type Account } from '@/lib/repo/accounts';
 import { watchExpenses, type ExpenseItem } from '@/lib/repo/expenses';
 import type { PeriodDoc } from '@/lib/repo/periods';
-import { saveMonthOutline, saveOutline, watchMonthOutlines, watchYearItems, watchYearLines, watchYearOutline, type OutlineDoc, type YearItemRow } from '@/lib/repo/yearPlan';
+import { saveOutline, watchYearItems, watchYearLines, watchYearOutline, type YearItemRow } from '@/lib/repo/yearPlan';
 import { fmtMoney } from '@/lib/format';
 import { fromMinor } from '@/lib/money';
 import { monthTitle } from '@/lib/rules/months';
@@ -38,10 +38,9 @@ type Draft = { text: string; base: number };
 type Status = { kind: 'saving' | 'saved' | 'error' | 'stale'; msg: string };
 const COULD_NOT_SAVE = 'Could not save. Your text is still here. Try again.';
 
-/** A multiline notes field with its own Save button and status line (annual outline and monthly goals). */
+/** The yearly outline with its own Save button and status line. */
 function NotesField(p: {
   idKey: string;
-  label?: string;
   a11yLabel: string;
   placeholder: string;
   saveLabel: string;
@@ -58,7 +57,6 @@ function NotesField(p: {
   const stale = p.status?.kind === 'stale';
   return (
     <View className="gap-1">
-      {p.label ? <Text className="text-sm font-medium text-foreground dark:text-zinc-50">{p.label}</Text> : null}
       <AppInput
         value={p.loaded ? p.value : ''}
         onChangeText={p.onChange}
@@ -99,8 +97,7 @@ export function YearPlanView({ uid, periods }: Props) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
   const [outline, setOutline] = useState<{ year: number; notes: string; revision: number } | null>(null);
-  const [monthDocs, setMonthDocs] = useState<{ year: number; docs: Record<string, OutlineDoc> } | null>(null);
-  // One draft per year+month (and one for the year outline): switching year or month never mixes or drops text.
+  // Keep one outline draft per year so switching years never mixes or drops text.
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [statuses, setStatuses] = useState<Record<string, Status | undefined>>({});
   // Same sheet rules as every other plan sheet: Escape from anywhere, Back closes it, focus returns to the trigger.
@@ -114,10 +111,6 @@ export function YearPlanView({ uid, periods }: Props) {
     setOutline(null);
     return watchYearOutline(uid, year, (notes, revision) => setOutline({ year, notes, revision }));
   }, [uid, year]);
-  useEffect(() => {
-    setMonthDocs(null);
-    return watchMonthOutlines(uid, year, (docs) => setMonthDocs({ year, docs }));
-  }, [uid, year]);
   const linkKey = items.map((i) => `${i.id}:${(i.linkedPeriodIds ?? []).join(',')}`).join('|');
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => watchYearLines(uid, items, setLines), [uid, linkKey]);
@@ -129,10 +122,8 @@ export function YearPlanView({ uid, periods }: Props) {
   const totals = useMemo(() => yearTotals(yearItems, lines), [yearItems, lines]);
   const freeMonths = Object.entries(byMonth).filter(([, rows]) => !rows.length).map(([pid]) => MONTHS_SHORT[Number(pid.slice(5)) - 1]);
 
-  // Months with items and the default month (this month this year, else January) start open; empty ones start collapsed.
+  // Only months with dated items need an expandable row.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
-  const defaultMonth = year === thisYear ? today.slice(0, 7) : `${year}-01`;
-  const monthsLoaded = monthDocs?.year === year;
 
   function editDraft(key: string, text: string, baseRevision: number) {
     setDrafts((d) => ({ ...d, [key]: { text, base: d[key]?.base ?? baseRevision } }));
@@ -230,11 +221,10 @@ export function YearPlanView({ uid, periods }: Props) {
         <Text className="px-1 text-sm font-semibold text-foreground dark:text-zinc-50">{`${year} by month`}</Text>
         <View className="overflow-hidden rounded-xl border border-border bg-card dark:border-zinc-800 dark:bg-zinc-900">
           {Object.entries(byMonth)
+            .filter(([, rows]) => rows.length > 0)
             .map(([pid, rows], i) => {
-              const isClosed = !(toggled[pid] ?? (rows.length > 0 || pid === defaultMonth));
+              const isClosed = toggled[pid] === false;
               const sum = rows.reduce((acc, r) => acc + (hasEstimate(r) ? fromMinor(r.estimateMinor!) : 0), 0);
-              const goalsDoc = monthsLoaded ? monthDocs!.docs[pid] : undefined;
-              const goalsSet = Boolean(goalsDoc?.notes?.trim());
               return (
                 <View key={pid} className={i > 0 ? 'border-t border-border dark:border-zinc-800' : undefined} testID={`year-month-${pid}`}>
                   <Pressable
@@ -244,28 +234,10 @@ export function YearPlanView({ uid, periods }: Props) {
                     className="min-h-11 lg:min-h-9 flex-row items-center gap-3 px-4"
                   >
                     <Text className="min-w-0 flex-1 text-sm font-semibold text-foreground dark:text-zinc-50" numberOfLines={1}>{monthTitle(pid)}</Text>
-                    <Text className="shrink-0 text-xs text-muted-foreground dark:text-zinc-400">{`${rows.length ? `${rows.length} ${rows.length === 1 ? 'item' : 'items'} · ${fmtMoney(sum)}` : 'No items'}${goalsSet ? ' · Goals set' : ''}`}</Text>
+                    <Text className="shrink-0 text-xs text-muted-foreground dark:text-zinc-400">{`${rows.length} ${rows.length === 1 ? 'item' : 'items'} · ${fmtMoney(sum)}`}</Text>
                     <MaterialCommunityIcons name={isClosed ? 'chevron-down' : 'chevron-up'} size={20} color="#717182" />
                   </Pressable>
                   {isClosed ? null : rows.map((item) => renderItem(item))}
-                  {isClosed ? null : (
-                    <View className={`px-4 py-3 ${rows.length ? 'border-t border-border dark:border-zinc-800' : ''}`} testID={`month-goals-${pid}`}>
-                      <NotesField
-                        idKey={pid}
-                        label="What do you want to achieve this month?"
-                        a11yLabel={`What do you want to achieve this month? ${monthTitle(pid)}`}
-                        placeholder="Goals for this month"
-                        saveLabel="Save goals"
-                        value={drafts[pid]?.text ?? goalsDoc?.notes ?? ''}
-                        loaded={monthsLoaded}
-                        dirty={drafts[pid] !== undefined}
-                        status={statuses[pid]}
-                        onChange={(v) => editDraft(pid, v, goalsDoc?.revision ?? 0)}
-                        onSave={() => void saveNotes(pid, (d) => saveMonthOutline(uid, pid, d.text, d.base))}
-                        onReload={() => dropDraft(pid)}
-                      />
-                    </View>
-                  )}
                 </View>
               );
             })}

@@ -31,7 +31,6 @@ import { addLinkedPlanLine, APP_CURRENCY, applySuggestedLineAccounts, setLineAcc
 import { isLinkedLine, repairReasonText, resolveLineAccount, suggestionForSource, type Resolution } from '@/lib/rules/defaultAccount';
 import { createPeriodIfAbsent, watchPeriodState, type PeriodState } from '@/lib/repo/periodCreate';
 import { FromYearPlanCard } from '@/components/plan/FromYearPlanCard';
-import { MonthGoalsCard } from '@/components/plan/MonthGoalsCard';
 import { monthTitle } from '@/lib/rules/months';
 import { fmtMoney, parseMoney, parsePct100 } from '@/lib/format';
 import { planGroupLabel, PLAN_GROUP_OPTIONS, planGroupToTag } from '@/lib/groups';
@@ -1022,7 +1021,6 @@ export function MonthPlanView({ pid }: { pid: string }) {
             <Text accessibilityRole="header" className="text-xl font-bold text-foreground dark:text-zinc-50">{monthLabel}</Text>
             <AppBadge label="Not started" variant="secondary" />
           </View>
-          {uid && pid ? <MonthGoalsCard uid={uid} pid={pid} /> : null}
           <View className="items-center gap-3 rounded-xl border border-border bg-card px-4 py-8 dark:border-zinc-800 dark:bg-zinc-900">
             <MaterialCommunityIcons name="calendar-blank-outline" size={32} color="#717182" />
             <Text className="text-center text-sm text-foreground dark:text-zinc-50">There is no budget for this month yet. Creating it starts a draft with the year-plan items of this month that have an expected cost.</Text>
@@ -1109,9 +1107,6 @@ export function MonthPlanView({ pid }: { pid: string }) {
       />
     ) : null;
 
-  // BUDG-46: read-only goals of this year+month, in every status; hidden when empty.
-  const goals = uid && pid ? <MonthGoalsCard uid={uid} pid={pid} /> : null;
-
   // A blank month: nothing is copied until this tap (BUDG-1: "Add from templates" separate from Create).
   const blankStart =
     !readOnly && !planItems.length ? (
@@ -1165,7 +1160,6 @@ export function MonthPlanView({ pid }: { pid: string }) {
           {blankStart}
           <PlanGroupList groups={groups} wide={wide} readOnly={readOnly} onOpenLine={openLine} onAddLine={openAdd} />
           {incomeRow}
-          {wide ? null : goals}
           {wide ? null : yearPlan}
           {wide ? null : finish}
         </View>
@@ -1173,7 +1167,6 @@ export function MonthPlanView({ pid }: { pid: string }) {
           <View className="min-w-0 gap-6 lg:flex-1">
             {summary}
             {banner}
-            {goals}
             {yearPlan}
             {finish}
           </View>

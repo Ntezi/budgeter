@@ -129,53 +129,27 @@ test('AC-2 legacy override is shown with Use due month; a title edit keeps it, U
   guard.assertOnlyLoopback();
 });
 
-test('AC-4 and AC-6 goals: 12 month rows, empty months editable, persist over reload, read-only in their own Month Plan only', async ({ page }, info) => {
+test('Yearly outline saves by year; monthly goals are absent', async ({ page }, info) => {
   const guard = await signIn(page, info);
   await openYear(page);
-  for (const m of ['01', '02', '05', '12']) await expect(page.getByTestId(`year-month-${Y}-${m}`)).toBeVisible();
-  const open = async (m: string) => {
-    const box = page.getByTestId(`notes-input-${Y}-${m}`);
-    if (!(await box.isVisible())) await page.getByTestId(`year-month-${Y}-${m}`).getByRole('button').first().click();
-    return box;
-  };
-  const jan = 'Pay down the card\nStart the 10k plan';
-  const feb = 'Book the dentist\n\nFebruary budget check';
-  await (await open('01')).fill(jan);
-  await page.getByTestId(`notes-save-${Y}-01`).click();
-  await expect(page.getByTestId(`notes-status-${Y}-01`)).toHaveText('Saved');
-  await (await open('02')).fill(feb);
-  await page.getByTestId(`notes-save-${Y}-02`).click();
-  await expect(page.getByTestId(`notes-status-${Y}-02`)).toHaveText('Saved');
-  // unsaved draft survives a year switch and back
-  await (await open('05')).fill('Draft only');
+  const field = page.getByLabel(`Outline ${Y}`, { exact: true });
+  await expect(field).toBeEditable();
+  await expect(page.locator('[data-testid^="month-goals-"]')).toHaveCount(0);
+  const goal = 'Pay down the card\nStart the annual savings plan';
+  await field.fill(goal);
+  await page.getByRole('button', { name: 'Save outline' }).click();
+  await expect(page.getByTestId(`notes-status-annual:${Y}`)).toHaveText('Saved');
   await ensureYear(page, Y - 1);
-  await expect(page.getByTestId(`year-month-${Y - 1}-01`)).toBeVisible();
-  await page.getByTestId(`year-month-${Y - 1}-01`).getByRole('button').first().click();
-  await expect(page.getByTestId(`notes-input-${Y - 1}-01`)).toHaveValue('');
+  await expect(page.getByLabel(`Outline ${Y - 1}`, { exact: true })).not.toHaveValue(goal);
   await ensureYear(page, Y);
-  await expect(await open('05')).toHaveValue('Draft only');
-  await expect(await open('01')).toHaveValue(jan);
-  await shot(page, info, 'AC-4-year-goals');
+  await expect(field).toHaveValue(goal);
   await page.reload();
   await page.getByText('Year', { exact: true }).first().click();
   await ensureYear(page, Y);
-  await expect(await open('01')).toHaveValue(jan);
-  await expect(await open('02')).toHaveValue(feb);
-  await expect(await open('05')).toHaveValue('');
-  // read-only in the matching Month Plan only
-  const text = async (pid: string) => {
-    await page.goto(`/budgets/${pid}`);
-    await expect(page.getByTestId('month-plan').or(page.getByTestId('plan-not-started'))).toBeVisible();
-    return page.getByTestId('month-goals-text');
-  };
-  const febText = await text(`${Y}-02`);
-  await expect(febText).toBeVisible();
-  expect(await febText.evaluate((el) => (el as HTMLElement).innerText)).toBe(feb);
-  await shot(page, info, 'AC-4-month-goals-readonly');
-  expect(await (await text(`${Y}-01`)).evaluate((el) => (el as HTMLElement).innerText)).toBe(jan);
-  await expect(await text(`${Y}-05`)).toHaveCount(0);
-  await expect(await text(`${Y - 1}-02`)).toHaveCount(0);
-  await expect(page.getByLabel('What do you want to achieve this month?')).toHaveCount(0);
+  await expect(field).toHaveValue(goal);
+  await page.goto(`/budgets/${Y}-02`);
+  await expect(page.getByTestId('month-plan').or(page.getByTestId('plan-not-started'))).toBeVisible();
+  await expect(page.getByTestId('month-goals-card')).toHaveCount(0);
   guard.assertOnlyLoopback();
 });
 
@@ -194,7 +168,7 @@ test('AC-5 a new draft month includes estimated year items once as planned lines
   expect(lines.some((l) => /library/i.test(str(l, 'name') ?? ''))).toBe(false);
   expect(await listIds('periods', pid, 'transactions')).toHaveLength(0);
   await expect(page.getByText('Wedding gift').first()).toBeVisible();
-  await expect(page.getByTestId('month-goals-text')).toBeVisible(); // seeded goals of that month show read-only
+  await expect(page.getByTestId('month-goals-card')).toHaveCount(0); // monthly goals are no longer shown
   await shot(page, info, 'AC-5-new-draft-with-year-items');
   guard.assertOnlyLoopback();
 });
